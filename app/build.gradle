@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.dawoyan.shiaocam'
  compileSdk 36
- defaultConfig { applicationId 'com.dawoyan.shiaocam'; minSdk 29; targetSdk 35; versionCode 1; versionName '0.1.0' }
+ defaultConfig { applicationId 'com.dawoyan.shiaocam'; minSdk 29; targetSdk 35; versionCode 3; versionName '0.2.1' }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {
@@ -10,4 +10,5 @@ dependencies {
  implementation 'androidx.camera:camera-lifecycle:1.4.2'
  implementation 'androidx.camera:camera-view:1.4.2'
  implementation 'androidx.activity:activity-ktx:1.10.1'
+ implementation 'com.google.mlkit:face-detection:16.1.7'
 }
