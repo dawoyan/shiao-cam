@@ -15,6 +15,8 @@ import kotlin.math.roundToInt
 /** A donor frame is aligned to the base, then painted through a round brush. */
 class StackBrush(context: Context, val result: Bitmap) : View(context) {
     private var donor: Bitmap? = null
+    var showingDonor = false
+        set(value) { field = value; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val transform = Matrix()
     private var scale = 1f
@@ -30,10 +32,11 @@ class StackBrush(context: Context, val result: Bitmap) : View(context) {
         scale = min(width.toFloat() / result.width, height.toFloat() / result.height)
         left = (width - result.width * scale) / 2; top = (height - result.height * scale) / 2
         transform.reset(); transform.postScale(scale, scale); transform.postTranslate(left, top)
-        canvas.drawBitmap(result, transform, Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(if (showingDonor) donor ?: result else result, transform, Paint(Paint.FILTER_BITMAP_FLAG))
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val source = donor ?: return true
+        if (showingDonor) return true
         val x = (event.x - left) / scale; val y = (event.y - top) / scale
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { lastX = x; lastY = y; parent.requestDisallowInterceptTouchEvent(true) }
         if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
@@ -46,7 +49,7 @@ class StackBrush(context: Context, val result: Bitmap) : View(context) {
     }
 
     companion object {
-        /** Align at reduced resolution; offset fields are interpolated over the full-size edit bitmap. */
+        /** Align the background as a whole, so the warp does not follow a moving object. */
         fun align(base: Bitmap, other: Bitmap): Bitmap {
             require(base.width == other.width && base.height == other.height) { "Frames have different sizes" }
             val w = base.width; val h = base.height
@@ -59,17 +62,14 @@ class StackBrush(context: Context, val result: Bitmap) : View(context) {
                 return PortraitStack.Luma(ByteArray(pixels.size) { i -> val c = pixels[i]; (((c shr 16 and 255) * 299 + (c shr 8 and 255) * 587 + (c and 255) * 114) / 1000).toByte() }, sw, sh)
             }
             val field = PortraitStack.align(luma(base), luma(other))
+            val dx = field.dx.sortedArray()[field.dx.size / 2] * w / sw
+            val dy = field.dy.sortedArray()[field.dy.size / 2] * h / sh
             val src = IntArray(w * h); other.getPixels(src, 0, w, 0, 0, w, h)
             val dst = IntArray(w * h)
             for (y in 0 until h) {
-                val fy = ((y.toFloat() * sh / h / PortraitStack.TILE) - .5f).coerceIn(0f, (field.rows - 1).toFloat())
-                val y0 = fy.toInt(); val y1 = min(y0 + 1, field.rows - 1); val v = fy - y0
                 for (x in 0 until w) {
-                    val fx = ((x.toFloat() * sw / w / PortraitStack.TILE) - .5f).coerceIn(0f, (field.cols - 1).toFloat())
-                    val x0 = fx.toInt(); val x1 = min(x0 + 1, field.cols - 1); val u = fx - x0
-                    fun offset(a: FloatArray) = (a[y0 * field.cols + x0] * (1-u) + a[y0 * field.cols + x1] * u) * (1-v) + (a[y1 * field.cols + x0] * (1-u) + a[y1 * field.cols + x1] * u) * v
-                    val sx = (x + offset(field.dx) * w / sw).roundToInt().coerceIn(0, w - 1)
-                    val sy = (y + offset(field.dy) * h / sh).roundToInt().coerceIn(0, h - 1)
+                    val sx = (x + dx).roundToInt().coerceIn(0, w - 1)
+                    val sy = (y + dy).roundToInt().coerceIn(0, h - 1)
                     dst[y * w + x] = src[sy * w + sx]
                 }
             }

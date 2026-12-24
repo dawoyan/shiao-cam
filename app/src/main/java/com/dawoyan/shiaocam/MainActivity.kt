@@ -526,7 +526,7 @@ class MainActivity : ComponentActivity() {
             // Zero shutter lag saves the frame from the moment of the tap (CameraX falls back to minimum latency
             // when the phone, flash or RAW cannot use it). It needs VideoCapture unbound, so video binds on record.
             // Documents: focus before the shot (maximize quality) and the camera's strongest edge sharpening.
-            fun makeShot(zsl: Boolean) = ImageCapture.Builder().setCaptureMode(if (documentMode || macroMode) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else if (zsl && !rawCaptureEnabled) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(if (documentMode) 100 else 95).setTargetRotation(deviceRotation).setFlashMode(flash).apply { if (rawCaptureEnabled) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG); Camera2Interop.Extender(this).setSessionCaptureCallback(stillZoom).apply { if (documentMode || macroMode) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.EDGE_MODE, android.hardware.camera2.CaptureRequest.EDGE_MODE_HIGH_QUALITY); if (macroAf) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_MACRO) } }.build()
+            fun makeShot(zsl: Boolean) = ImageCapture.Builder().setCaptureMode(if (documentMode || macroMode || selectedMode == "Portrait stack") ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else if (zsl && !rawCaptureEnabled) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(if (documentMode) 100 else 95).setTargetRotation(deviceRotation).setFlashMode(flash).apply { if (rawCaptureEnabled) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG); Camera2Interop.Extender(this).setSessionCaptureCallback(stillZoom).apply { if (documentMode || macroMode) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.EDGE_MODE, android.hardware.camera2.CaptureRequest.EDGE_MODE_HIGH_QUALITY); if (macroAf) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_MACRO) } }.build()
             var shot = makeShot(true)
             val analysis = ImageAnalysis.Builder().setTargetRotation(preview.display.rotation).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build().also { it.setAnalyzer(analysisExecutor) { frame -> analyze(frame) } }
             fun bindGroup(vararg useCases: UseCase): Camera {
@@ -984,7 +984,7 @@ class MainActivity : ComponentActivity() {
         zoomSlider.lensFactor = currentIntrinsic; zoomSlider.setValue(ratio)
     }
     private fun showIdleStatus() { if (SystemClock.elapsedRealtime() > statusHold) status.text = idleStatus() }
-    private fun idleStatus(): String = when (selectedMode) { "Ultra" -> if (ultraBusy) status.text.toString() else "Ultra · hold still: 6 shots become one cleaner photo"; "Portrait stack" -> if (stackBusy) status.text.toString() else "Portrait stack · hold still: $STACK_SHOTS shots become one better portrait"; "Macro" -> macroHint; "Panorama" -> panoHint(); else -> "Tap to focus" }
+    private fun idleStatus(): String = when (selectedMode) { "Ultra" -> if (ultraBusy) status.text.toString() else "Ultra · hold still: 6 shots become one cleaner photo"; "Portrait stack" -> if (stackBusy) status.text.toString() else "Portrait stack · use good light · tap face to focus"; "Macro" -> macroHint; "Panorama" -> panoHint(); else -> "Tap to focus" }
 
     // ---------------- Ultra (burst merge) ----------------
     private fun takeUltraBurst(shot: ImageCapture) {
@@ -1140,25 +1140,83 @@ class MainActivity : ComponentActivity() {
                 } else toast("Could not delete all temporary photos")
             }.show()
     }
-    private fun openStackEditor(uri: android.net.Uri, directory: java.io.File) {
+    private fun compareStackShots(uri: android.net.Uri, directory: java.io.File) {
         val shots = directory.listFiles { f -> f.name.matches(Regex("shot-[0-9]+\\.jpg")) && f.length() > 0 }?.sortedBy { it.name } ?: emptyList()
-        val best = try { java.io.File(directory, java.io.File(directory, "best.txt").readText().trim()).canonicalFile } catch (_: Exception) { null }
+        if (shots.isEmpty()) { toast("No source shots available"); return }
+        val bestName = try { java.io.File(directory, "best.txt").readText().trim() } catch (_: Exception) { "" }
+        var index = shots.indexOfFirst { it.name == bestName }.coerceAtLeast(0)
+        closePhotoViewer()
+        val viewer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); isClickable = true }
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(action("Back", "Back to stack photo") { closePhotoViewer(); openGallery(reviewUri = uri) })
+        val label = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER }
+        header.addView(label, LinearLayout.LayoutParams(0, -2, 1f)); viewer.addView(header)
+        val picture = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "Source photo; double tap to zoom" }
+        viewer.addView(picture, LinearLayout.LayoutParams(-1, 0, 1f))
+        val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onDoubleTap(e: MotionEvent): Boolean { val zoom = if (picture.scaleX > 1f) 1f else 2.5f; picture.pivotX = e.x; picture.pivotY = e.y; picture.scaleX = zoom; picture.scaleY = zoom; return true }
+        })
+        picture.setOnTouchListener { _, event -> gestures.onTouchEvent(event); true }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        val previous = action("◀", "Previous source photo") { }
+        val next = action("▶", "Next source photo") { }
+        val edit = action("Brush", "Brush from other source photos") { }
+        val save = action("Save shot", "Save this original photo") { }
+        for (button in listOf(previous, next, edit, save)) row.addView(button, LinearLayout.LayoutParams(0, dp(52), 1f))
+        viewer.addView(row)
+        viewer.addView(TextView(this).apply { text = "Compare faces · double tap photo to zoom"; setTextColor(Color.WHITE); gravity = Gravity.CENTER; textSize = 12f; setPadding(0, dp(4), 0, dp(8)) })
+        photoViewer = viewer; cameraRoot.addView(viewer, FrameLayout.LayoutParams(-1, -1))
+        var generation = 0
+        fun showShot() {
+            val selected = shots[index]; val request = ++generation
+            label.text = "Shot ${index + 1} / ${shots.size}" + if (selected.name == bestName) " · suggested" else ""
+            picture.scaleX = 1f; picture.scaleY = 1f; picture.setImageDrawable(null)
+            previous.isEnabled = index > 0; next.isEnabled = index < shots.lastIndex
+            displayExecutor.execute {
+                val bitmap = try { ImageDecoder.decodeBitmap(ImageDecoder.createSource(selected)) { decoder, info, _ -> decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; val n = maxOf(info.size.width, info.size.height); if (n > 2048) decoder.setTargetSize(maxOf(1, info.size.width * 2048 / n), maxOf(1, info.size.height * 2048 / n)) } } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+                main.post { if (photoViewer === viewer && generation == request && bitmap != null) picture.setImageBitmap(bitmap) else bitmap?.recycle() }
+            }
+        }
+        previous.setOnClickListener { if (index > 0) { index--; showShot() } }
+        next.setOnClickListener { if (index < shots.lastIndex) { index++; showShot() } }
+        edit.setOnClickListener { if (shots.size < 2) toast("At least two shots are needed") else openStackEditor(uri, directory, shots[index]) }
+        save.setOnClickListener {
+            val selected = shots[index]; save.isEnabled = false
+            beautyExecutor.execute {
+                val saved = try { insertPhoto(selected, "SmartCam_stack_shot_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis()) + ".jpg") } catch (_: Exception) { null }
+                main.post { if (!isDestroyed) { if (saved == null) { save.isEnabled = true; toast("Could not save shot") } else { finishPhoto(saved); closePhotoViewer(); openGallery(reviewUri = saved); finishStackChoice(uri, directory) } } }
+            }
+        }
+        showShot()
+    }
+    private fun openStackEditor(uri: android.net.Uri, directory: java.io.File, chosenBase: java.io.File? = null) {
+        val shots = directory.listFiles { f -> f.name.matches(Regex("shot-[0-9]+\\.jpg")) && f.length() > 0 }?.sortedBy { it.name } ?: emptyList()
+        val best = try { (chosenBase ?: java.io.File(directory, java.io.File(directory, "best.txt").readText().trim())).canonicalFile } catch (_: Exception) { null }
         if (best == null || best.parentFile != directory.canonicalFile || best !in shots.map { it.canonicalFile } || shots.size < 2) { toast("Not enough stack photos to edit"); return }
         closePhotoViewer()
         val editor = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); isClickable = true }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4)) }
-        val back = action("Back", "Back to photo") { closePhotoViewer(); openGallery(reviewUri = uri) }
+        val back = action("Back", "Back to source shots") { compareStackShots(uri, directory) }
         val heading = TextView(this).apply { text = "Loading stack…"; setTextColor(Color.WHITE); gravity = Gravity.CENTER; textSize = 13f }
         bar.addView(back); bar.addView(heading, LinearLayout.LayoutParams(0, -2, 1f)); editor.addView(bar)
         val imageSlot = FrameLayout(this); editor.addView(imageSlot, LinearLayout.LayoutParams(-1, 0, 1f))
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(4), dp(10), dp(8)) }
-        val spinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, shots.mapIndexed { i, _ -> "Source shot ${i + 1}" }) }
+        val sourceRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val previousSource = action("◀", "Previous replacement shot") { }
+        val sourceLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; gravity = Gravity.CENTER; text = "Replacement shot" }
+        val nextSource = action("▶", "Next replacement shot") { }
+        sourceRow.addView(previousSource, LinearLayout.LayoutParams(dp(52), dp(48)))
+        sourceRow.addView(sourceLabel, LinearLayout.LayoutParams(0, -2, 1f))
+        sourceRow.addView(nextSource, LinearLayout.LayoutParams(dp(52), dp(48)))
+        val sizeLabel = TextView(this).apply { text = "Brush size"; setTextColor(Color.WHITE); textSize = 12f }
         val size = SeekBar(this).apply { max = 100; progress = 35; contentDescription = "Brush size" }
         val buttons = LinearLayout(this).apply { gravity = Gravity.CENTER }
         val reset = action("Reset", "Reset brush edits") { }
+        val compare = action("Show source", "Show the replacement shot") { }
         val save = action("Save", "Save edited stack photo") { }
-        buttons.addView(reset); buttons.addView(save)
-        controls.addView(spinner); controls.addView(size); controls.addView(buttons); editor.addView(controls)
+        buttons.addView(reset); buttons.addView(compare); buttons.addView(save)
+        controls.addView(sourceRow); controls.addView(sizeLabel); controls.addView(size); controls.addView(buttons); editor.addView(controls)
         photoViewer = editor; cameraRoot.addView(editor, FrameLayout.LayoutParams(-1, -1))
         controls.visibility = View.INVISIBLE
         displayExecutor.execute {
@@ -1169,20 +1227,25 @@ class MainActivity : ComponentActivity() {
                 val original = base.copy(Bitmap.Config.ARGB_8888, false)
                 val brush = StackBrush(this, base); imageSlot.addView(brush, FrameLayout.LayoutParams(-1, -1))
                 controls.visibility = View.VISIBLE
-                heading.text = "Choose a shot, then brush over the object"
+                heading.text = "Choose a source and paint on the photo"
                 var generation = 0
-                spinner.setSelection(shots.indexOfFirst { it.canonicalFile != best }.coerceAtLeast(0))
-                spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-                    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-                    override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                        val request = ++generation; brush.setDonor(null); heading.text = "Aligning shot…"
+                var sourceIndex = shots.indexOfFirst { it.canonicalFile != best }.coerceAtLeast(0)
+                fun loadSource() {
+                        val position = sourceIndex
+                        val request = ++generation; brush.setDonor(null); brush.showingDonor = false; compare.text = "Show source"; compare.isEnabled = false
+                        sourceLabel.text = "Source ${position + 1} / ${shots.size}"
+                        previousSource.isEnabled = position > 0; nextSource.isEnabled = position < shots.lastIndex
+                        heading.text = "Aligning source… Please wait"
                         displayExecutor.execute {
                             var donor: Bitmap? = null
                             val aligned = try { donor = DocScanner.decodeUpright(shots[position], 4_000_000L); donor?.let { StackBrush.align(original, it) } } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } finally { donor?.recycle() }
-                            main.post { if (photoViewer === editor && generation == request) { brush.setDonor(aligned); heading.text = if (aligned == null) "Could not align this shot" else "Brush over the object · choose another shot if needed" } else aligned?.recycle() }
+                            main.post { if (photoViewer === editor && generation == request) { brush.setDonor(aligned); compare.isEnabled = aligned != null; heading.text = if (aligned == null) "Could not align this shot" else "Paint on photo to copy from source" } else aligned?.recycle() }
                         }
-                    }
                 }
+                previousSource.setOnClickListener { if (sourceIndex > 0) { sourceIndex--; loadSource() } }
+                nextSource.setOnClickListener { if (sourceIndex < shots.lastIndex) { sourceIndex++; loadSource() } }
+                compare.setOnClickListener { brush.showingDonor = !brush.showingDonor; compare.text = if (brush.showingDonor) "Paint" else "Show source"; heading.text = if (brush.showingDonor) "Source preview · tap Paint to brush" else "Paint on photo to copy from source" }
+                loadSource()
                 size.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onStartTrackingTouch(s: SeekBar?) {} ; override fun onStopTrackingTouch(s: SeekBar?) {}; override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { brush.brushSize = dp(16 + p).toFloat() } })
                 reset.setOnClickListener { Canvas(base).drawBitmap(original, 0f, 0f, null); brush.invalidate() }
                 save.setOnClickListener {
@@ -1850,12 +1913,8 @@ class MainActivity : ComponentActivity() {
             stackDirectory(uri)?.let { directory ->
                 panel.addView(action("Stack options", "Edit stack or finish with this photo") {
                     android.app.AlertDialog.Builder(this).setTitle("Photo stack")
-                        .setItems(arrayOf("Brush out objects", "Use this photo as final")) { _, which ->
-                            if (which == 0) {
-                                android.app.AlertDialog.Builder(this).setTitle("Brush out objects")
-                                    .setMessage("Choose a source shot where the object has moved, then brush over it. The editor starts from the best original shot and saves a separate JPEG at up to 4 megapixels. Alignment may not work for every scene.")
-                                    .setNegativeButton("Cancel", null).setPositiveButton("Edit") { _, _ -> openStackEditor(uri, directory) }.show()
-                            } else finishStackChoice(uri, directory)
+                        .setItems(arrayOf("Compare shots / remove object", "Use combined photo as final")) { _, which ->
+                            if (which == 0) compareStackShots(uri, directory) else finishStackChoice(uri, directory)
                         }.setNegativeButton("Cancel", null).show()
                 })
             }
