@@ -17,6 +17,7 @@ jobs:
       - name: Build for the emulator
         run: chmod +x gradlew && ./gradlew --no-daemon -PsmartCamAbis=x86_64 :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
       - name: Start the emulator
+        id: emu
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
@@ -33,7 +34,7 @@ jobs:
           adb shell am instrument -w com.dawoyan.shiaocam.test/androidx.test.runner.AndroidJUnitRunner | tee tests.txt
           grep -q '^OK (' tests.txt
       - name: Use the optimized app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.emu.outcome == 'success' }}
         run: |
           mkdir -p shots; adb uninstall com.dawoyan.shiaocam || true
           adb install app/build/outputs/apk/release/app-release.apk
