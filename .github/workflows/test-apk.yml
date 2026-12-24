@@ -1,0 +1,29 @@
+name: Test APK
+# Builds the animal-faces branch and publishes the APK as a pre-release.
+# Signed with a throwaway debug key: it cannot update an app installed from another build.
+on:
+  push:
+    branches: [animal-faces]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test and build
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)
+          cp app/build/outputs/apk/debug/app-debug.apk "smart-cam-$version-test.apk"
+          gh release create "v$version" "smart-cam-$version-test.apk" --prerelease --target "$GITHUB_SHA" --title "Smart Cam $version (test build)" --notes "Recognizes animals and their faces, and adds Animal beautify: clearer fur, richer color and brighter eyes, with its own strength setting. The human beautifier now skips animals. Not yet tested on a phone. This test build is signed with a different key, so the installed Smart Cam must be uninstalled first; that removes its settings and saved stack source shots, but not gallery photos."
