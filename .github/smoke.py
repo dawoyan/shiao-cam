@@ -24,12 +24,15 @@ def alive():
     crash = subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout
     if P in crash: print(crash[-6000:]); fail('app crashed')
 def take(name, prefix, wait):
+    if 'responding' in ui(): tap('Wait')
     before = set(photos()); sh('input', 'keyevent', 'KEYCODE_VOLUME_UP')
     for _ in range(wait):
         time.sleep(1); new = [f for f in set(photos()) - before if f.startswith(prefix)]
         if new: print('saved', name, new); time.sleep(4); alive(); shot(name); return
     alive(); fail(f'{name}: no photo saved, have {photos()}')
 for p in ('CAMERA', 'RECORD_AUDIO', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION'): sh('pm', 'grant', P, 'android.permission.' + p)
+# The emulator's own home screen may freeze; its dialog would cover the app.
+sh('settings', 'put', 'global', 'hide_error_dialogs', '1'); sh('am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS'); time.sleep(20)
 subprocess.run(['adb', 'logcat', '-c']); sh('am', 'start', '-W', '-n', P + '/.MainActivity'); time.sleep(12); alive(); shot('start')
 take('normal photo', 'SmartCam_', 40)
 tap('Choose photo mode'); shot('modes'); tap('Portrait stack'); time.sleep(5); shot('portrait-stack')
