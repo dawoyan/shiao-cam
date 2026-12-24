@@ -103,6 +103,8 @@ class MainActivity : ComponentActivity() {
     private val cameraModes = setOf("Document", "Macro", "Ultra", "Panorama", "Portrait stack")
     private var ultraBusy = false
     private var stackBusy = false
+    private var stacksProcessing = 0
+    private lateinit var stackProgress: ProgressBar
     private val STACK_SHOTS = 6
     /** Until when a message in the status line stays (the live analysis would overwrite it at once). */
     private var statusHold = 0L
@@ -303,6 +305,7 @@ class MainActivity : ComponentActivity() {
         val viewer = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); isClickable = true }
         val image = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(pendingPhotoFrame); contentDescription = "Latest capture preview" }
         viewer.addView(image, FrameLayout.LayoutParams(-1, -1))
+        viewer.addView(ProgressBar(this).apply { isIndeterminate = true; contentDescription = "Processing photo" }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
         val message = TextView(this).apply { text = "Processing latest photo…"; setTextColor(Color.WHITE); setBackgroundColor(0x99000000.toInt()); gravity = Gravity.CENTER; textSize = 16f; setPadding(dp(16), dp(12), dp(16), dp(12)) }
         viewer.addView(message, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         val back = iconAction(R.drawable.ic_back, "Back to camera") { closePhotoViewer() }
@@ -407,6 +410,8 @@ class MainActivity : ComponentActivity() {
         status = TextView(this).apply { text = "Starting camera…"; setTextColor(0xFFD4D8E8.toInt()); textSize = 12f; letterSpacing = .02f; gravity = Gravity.CENTER; maxLines = 1 }; panel.addView(status, LinearLayout.LayoutParams(-1,dp(24)))
         modeButton = action("Auto", "Choose photo mode") { showModePicker() }.apply { setTextColor(0xFF182338.toInt()); background = pill(0xFFD3E3FF.toInt(), 24f); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
         panel.addView(modeButton, LinearLayout.LayoutParams(-2, dp(40)))
+        stackProgress = ProgressBar(this).apply { isIndeterminate = true; visibility = View.GONE; contentDescription = "Photo stacks processing in background" }
+        panel.addView(stackProgress, LinearLayout.LayoutParams(dp(24), dp(24)))
         val exposureRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         exposureRow.addView(TextView(this).apply { text = "☼"; setTextColor(Color.WHITE) })
         exposure = SeekBar(this).apply { max = 100; progress = 50; contentDescription = "Exposure compensation"; progressTintList = android.content.res.ColorStateList.valueOf(0xFFB9CBF4.toInt()); thumbTintList = android.content.res.ColorStateList.valueOf(0xFFD3E3FF.toInt()) }
@@ -1039,8 +1044,9 @@ class MainActivity : ComponentActivity() {
         if (stackBusy) { toast("Still finishing the last portrait"); return }
         val sequence = beginPhoto()
         stackBusy = true
-        val stamp = System.currentTimeMillis()
-        val files = List(STACK_SHOTS) { java.io.File(cacheDir, "stack-$stamp-$it.jpg") }
+        val directory = java.io.File(filesDir, "photo-stacks/" + java.util.UUID.randomUUID().toString())
+        if (!directory.mkdirs()) { stackBusy = false; finishTrackedPhoto(sequence, null); toast("Could not create stack storage"); return }
+        val files = List(STACK_SHOTS) { java.io.File(directory, "shot-$it.jpg") }
         val ok = BooleanArray(STACK_SHOTS); var finished = 0
         lookLocation()?.let { updateLookLocation(it) }
         val look = currentLook(); val strength = if (aiEnabled) beautyStrength else 0; val useHeic = photoFormat == "HEIC"
@@ -1057,7 +1063,8 @@ class MainActivity : ComponentActivity() {
             status.text = "Portrait stack · hold still · $finished/$STACK_SHOTS"
             if (finished < STACK_SHOTS) return
             photosInFlight = maxOf(0, photosInFlight - 1); lockExposure(false); shot.flashMode = flash
-            if (isDestroyed) { files.forEach { it.delete() }; return }
+            stackBusy = false
+            if (isDestroyed) return
             vibrateShutter()
             finishPortraitStack(files.filterIndexed { k, _ -> ok[k] }, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence)
         }
@@ -1070,11 +1077,13 @@ class MainActivity : ComponentActivity() {
     private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long) {
         if (shots.isEmpty()) { all.forEach { it.delete() }; stackBusy = false; finishTrackedPhoto(sequence, null); toast("Portrait could not be taken"); showIdleStatus(); return }
         status.text = "Combining ${shots.size} shots…"
+        stacksProcessing++; stackProgress.visibility = View.VISIBLE
         beautyExecutor.execute {
             var uri: android.net.Uri? = null; var message = "Portrait could not be saved"
-            val merged = java.io.File(cacheDir, "stack-out.jpg")
+            val merged = java.io.File(all[0].parentFile, "merged.jpg")
             try {
                 val r = PortraitStacker.stack(shots)
+                java.io.File(all[0].parentFile, "best.txt").writeText(r.best.name)
                 var file = r.best
                 message = "Portrait: best of ${shots.size} shots"
                 r.bitmap?.let { b ->
@@ -1092,11 +1101,11 @@ class MainActivity : ComponentActivity() {
                         if (styled != null) { uri = styled; try { contentResolver.delete(saved, null, null) } catch (_: Exception) { } }
                     }
                 }
+                uri?.let { getPreferences(MODE_PRIVATE).edit().putString("stack_" + it.lastPathSegment, all[0].parentFile!!.name).commit() }
             } catch (_: OutOfMemoryError) { if (uri == null) message = "Not enough memory to combine the shots" } catch (e: Exception) { if (uri == null) message = "Portrait stack failed: ${e.message}" }
-            merged.delete(); all.forEach { it.delete() }
             main.post {
                 if (isDestroyed) return@post
-                stackBusy = false
+                stacksProcessing = (stacksProcessing - 1).coerceAtLeast(0); if (stacksProcessing == 0) stackProgress.visibility = View.GONE
                 val saved = uri
                 finishTrackedPhoto(sequence, saved)
                 if (saved == null) { toast(message); showIdleStatus() }
@@ -1113,6 +1122,92 @@ class MainActivity : ComponentActivity() {
             contentResolver.update(target, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
             return target
         } catch (e: Exception) { try { contentResolver.delete(target, null, null) } catch (_: Exception) { }; throw e }
+    }
+
+    private fun stackDirectory(uri: android.net.Uri): java.io.File? {
+        val id = getPreferences(MODE_PRIVATE).getString("stack_" + uri.lastPathSegment, null) ?: return null
+        if (!id.matches(Regex("[a-f0-9-]{36}"))) return null
+        return java.io.File(filesDir, "photo-stacks/$id").takeIf { it.isDirectory }
+    }
+    private fun finishStackChoice(uri: android.net.Uri, directory: java.io.File) {
+        android.app.AlertDialog.Builder(this).setTitle("Delete temporary stack photos?")
+            .setMessage("Your saved photo will stay in the gallery. Delete the source shots to free space, or keep them for more edits.")
+            .setNegativeButton("Keep shots", null)
+            .setPositiveButton("Delete shots") { _, _ ->
+                if (directory.deleteRecursively()) {
+                    getPreferences(MODE_PRIVATE).edit().remove("stack_" + uri.lastPathSegment).apply()
+                    toast("Temporary stack photos deleted")
+                } else toast("Could not delete all temporary photos")
+            }.show()
+    }
+    private fun openStackEditor(uri: android.net.Uri, directory: java.io.File) {
+        val shots = directory.listFiles { f -> f.name.matches(Regex("shot-[0-9]+\\.jpg")) && f.length() > 0 }?.sortedBy { it.name } ?: emptyList()
+        val best = try { java.io.File(directory, java.io.File(directory, "best.txt").readText().trim()).canonicalFile } catch (_: Exception) { null }
+        if (best == null || best.parentFile != directory.canonicalFile || best !in shots.map { it.canonicalFile } || shots.size < 2) { toast("Not enough stack photos to edit"); return }
+        closePhotoViewer()
+        val editor = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK); isClickable = true }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(4), dp(8), dp(4)) }
+        val back = action("Back", "Back to photo") { closePhotoViewer(); openGallery(reviewUri = uri) }
+        val heading = TextView(this).apply { text = "Loading stack…"; setTextColor(Color.WHITE); gravity = Gravity.CENTER; textSize = 13f }
+        bar.addView(back); bar.addView(heading, LinearLayout.LayoutParams(0, -2, 1f)); editor.addView(bar)
+        val imageSlot = FrameLayout(this); editor.addView(imageSlot, LinearLayout.LayoutParams(-1, 0, 1f))
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(4), dp(10), dp(8)) }
+        val spinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, shots.mapIndexed { i, _ -> "Source shot ${i + 1}" }) }
+        val size = SeekBar(this).apply { max = 100; progress = 35; contentDescription = "Brush size" }
+        val buttons = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        val reset = action("Reset", "Reset brush edits") { }
+        val save = action("Save", "Save edited stack photo") { }
+        buttons.addView(reset); buttons.addView(save)
+        controls.addView(spinner); controls.addView(size); controls.addView(buttons); editor.addView(controls)
+        photoViewer = editor; cameraRoot.addView(editor, FrameLayout.LayoutParams(-1, -1))
+        controls.visibility = View.INVISIBLE
+        displayExecutor.execute {
+            val base = try { DocScanner.decodeUpright(best, 4_000_000L) } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            main.post {
+                if (photoViewer !== editor) { base?.recycle(); return@post }
+                if (base == null) { closePhotoViewer(); toast("Could not load stack photos"); return@post }
+                val original = base.copy(Bitmap.Config.ARGB_8888, false)
+                val brush = StackBrush(this, base); imageSlot.addView(brush, FrameLayout.LayoutParams(-1, -1))
+                controls.visibility = View.VISIBLE
+                heading.text = "Choose a shot, then brush over the object"
+                var generation = 0
+                spinner.setSelection(shots.indexOfFirst { it.canonicalFile != best }.coerceAtLeast(0))
+                spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                    override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                    override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                        val request = ++generation; brush.setDonor(null); heading.text = "Aligning shot…"
+                        displayExecutor.execute {
+                            var donor: Bitmap? = null
+                            val aligned = try { donor = DocScanner.decodeUpright(shots[position], 4_000_000L); donor?.let { StackBrush.align(original, it) } } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } finally { donor?.recycle() }
+                            main.post { if (photoViewer === editor && generation == request) { brush.setDonor(aligned); heading.text = if (aligned == null) "Could not align this shot" else "Brush over the object · choose another shot if needed" } else aligned?.recycle() }
+                        }
+                    }
+                }
+                size.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onStartTrackingTouch(s: SeekBar?) {} ; override fun onStopTrackingTouch(s: SeekBar?) {}; override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { brush.brushSize = dp(16 + p).toFloat() } })
+                reset.setOnClickListener { Canvas(base).drawBitmap(original, 0f, 0f, null); brush.invalidate() }
+                save.setOnClickListener {
+                    save.isEnabled = false; controls.isEnabled = false; heading.text = "Saving…"
+                    val copy = try { base.copy(Bitmap.Config.ARGB_8888, false) } catch (_: OutOfMemoryError) { null }
+                    if (copy == null) { save.isEnabled = true; heading.text = "Not enough memory to save"; return@setOnClickListener }
+                    beautyExecutor.execute {
+                        var saved: android.net.Uri? = null
+                        var temp: java.io.File? = null
+                        try {
+                            val file = java.io.File.createTempFile("stack-edit-", ".jpg", cacheDir); temp = file
+                            if (!file.outputStream().use { copy.compress(Bitmap.CompressFormat.JPEG, 95, it) }) throw java.io.IOException("Encoding failed")
+                            UltraMerge.copyExif(best, file, "Smart Cam stack edit")
+                            ExifInterface(file.absolutePath).apply { setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString()); saveAttributes() }
+                            saved = insertPhoto(file, "SmartCam_stack_edit_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis()) + ".jpg")
+                        } catch (_: Exception) { } finally { temp?.delete(); copy.recycle() }
+                        main.post {
+                            if (isDestroyed) return@post
+                            if (saved == null) { save.isEnabled = true; heading.text = "Could not save; try again" }
+                            else { finishPhoto(saved!!); closePhotoViewer(); openGallery(reviewUri = saved); finishStackChoice(uri, directory) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ---------------- Panorama ----------------
@@ -1752,6 +1847,18 @@ class MainActivity : ComponentActivity() {
                 panel.addView(presetActions)
             }
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            stackDirectory(uri)?.let { directory ->
+                panel.addView(action("Stack options", "Edit stack or finish with this photo") {
+                    android.app.AlertDialog.Builder(this).setTitle("Photo stack")
+                        .setItems(arrayOf("Brush out objects", "Use this photo as final")) { _, which ->
+                            if (which == 0) {
+                                android.app.AlertDialog.Builder(this).setTitle("Brush out objects")
+                                    .setMessage("Choose a source shot where the object has moved, then brush over it. The editor starts from the best original shot and saves a separate JPEG at up to 4 megapixels. Alignment may not work for every scene.")
+                                    .setNegativeButton("Cancel", null).setPositiveButton("Edit") { _, _ -> openStackEditor(uri, directory) }.show()
+                            } else finishStackChoice(uri, directory)
+                        }.setNegativeButton("Cancel", null).show()
+                })
+            }
             val save = iconAction(R.drawable.ic_save, "Save with the chosen preset") { }.apply { background = pill(0xFFD3E3FF.toInt(), 24f); setColorFilter(0xFF182338.toInt()) }
             save.setOnClickListener {
                 val heic = photoFormat == "HEIC"; val selectedLook = look
