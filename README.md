@@ -1,5 +1,11 @@
-# shiao-cam
+# Smart Cam
 
-An early offline Android camera for Android 10 and newer. Grant camera permission, tap the preview to focus, pinch or use 1×/2×/3× to zoom digitally, adjust exposure, and tap the shutter. Use the top controls for flash, timer and diagnostics. Volume buttons also trigger capture. Photos are saved to Pictures/shiao-cam; the gallery button opens the last photo when available. Offline face detection can guide focus and a low-light indicator suggests holding still. It does not alter the image with AI.
+Smart Cam is an Android camera app for Android 10 and later. It uses CameraX for photos and one-tap video recording, and runs its scene and face analysis on the device.
 
-Build with Android SDK 36 and JDK 17: `./gradlew assembleDebug`. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`. This is a debug-signed development build, not a production release. See FEATURES.md for status and limitations. No internet permission, analytics, or telemetry are included.
+The camera screen has photo and video buttons, flash, timer, camera switching, exposure and digital zoom. A quality dot offers approximate exposure and sharpness guidance; the level indicator uses the phone's motion sensor. Tap the preview to focus. Open the most recent media from the camera; the photo viewer supports zoom, crop, share and delete. A saved crop changes the original image.
+
+Settings include JPEG or HEIC photo format, AI and beauty controls, portrait coloring, optional photo location, and video quality and sound. HEIC is encoded after capture and falls back to JPEG when encoding or image validation fails; HEIC availability and size savings vary by device and scene. Beauty and portrait coloring modify saved photos. Video records to `Movies/Smart Cam`; photos go to `Pictures/Smart Cam`. On devices that cannot run every camera feature simultaneously, the app switches camera use cases when needed.
+
+Android may remove a minimized app from memory; Smart Cam attempts to restore its state when reopened. Recording stops when the app goes into the background. Photo edits use a recovery backup while replacing the original. A physical-device test is still needed for camera compatibility, image processing and interruption recovery.
+
+Build with Android SDK 36 and JDK 17: `./gradlew :app:assembleDebug`. For a smaller ARM64-only APK, add `-PsmartCamArm64=true`. These are debug-signed development builds.

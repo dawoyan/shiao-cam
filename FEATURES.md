@@ -1,12 +1,18 @@
-# Feature status
+# Smart Cam feature status
 
 ## Implemented
-CameraX/Camera2 preview, ISP-processed JPEG capture saved to MediaStore, front/rear switch, flash, tap focus, digital zoom, exposure compensation, volume shutter, 3/10-second timer, last-photo viewer and shareable Camera2 diagnostics. Offline ML Kit face detection guides autofocus when the user has not recently tapped to focus. Preview luminance provides a basic low-light prompt; it does not change exposure or create a night mode. CameraX requests quality-oriented JPEG capture and the device camera handles automatic exposure and white balance.
 
-## Tested
-Debug APK compilation. The Xiaomi 12T diagnostic report supplied by the user shows a rear maximum JPEG of 4096×3072 and two accessible camera IDs. Physical-device testing of this version remains necessary.
+- CameraX preview, JPEG capture, one-tap MP4 video, flash, timer, front/rear switching, digital zoom, exposure, tap focus and volume shutter.
+- On-device face and scene recognition, a heuristic exposure/sharpness indicator, and a sensor-based level indicator.
+- Portrait stack mode: one tap takes six shots, picks the one with open eyes and the sharpest face, lines the others up piece by piece and merges them for less noise. Areas that differ between shots (blinks, movement) keep the best shot. If merging is not possible, the best single shot is saved. Flash stays off for these shots. Not yet tested on a physical phone.
+- JPEG/HEIC photo format selection with JPEG fallback; optional location tagging, beauty and portrait coloring; settings for recording quality and sound.
+- Latest-media access and a photo viewer with zoom, crop, share and delete. Crop overwrites the original photo; edits use a recovery journal and temporary backup during replacement.
+- A compact landscape control layout, safe-area insets, and background-loaded scaled photo previews.
 
-## Limitations and remaining work
-Face focus is approximate and depends on camera and preview geometry; tap focus is available. The 1×/2×/3× controls are digital zoom, not selection of separate lenses. Flash and exposure availability depends on camera. The Android gallery is used to view photos. No HDR or night extension, manual ISO/shutter, RAW/DNG, AI enhancement, multiframe processing, profiles, preference learning, or other advanced roadmap features are implemented. The device ISP processes images. No claims of 108 MP capture are made.
+## Verification and limitations
 
-The bundled model is Google ML Kit Face Detection (`com.google.mlkit:face-detection:16.1.7`), which runs on device without a model download. Model details and terms are supplied by Google in the SDK distribution. It detects faces for focus only; no identity profile is created. Preview frames are processed locally. No INTERNET permission is requested.
+The 0.10.6 debug build was compiled and installed on the Android emulator. Landscape control bounds and video recording were checked on the emulator; the same recovery-backed crop path was checked in an earlier development build. Recovery after a process kill, large-photo processing, real-camera quality, physical-device layouts and video compatibility still need physical-device testing.
+
+The photo-quality indicator is heuristic, and flat or low-detail scenes can be uncertain. Different phones support different combinations of photo, video and analysis; the app may rebind the camera when switching to video. Zoom buttons use digital zoom. Android can remove a background app from memory; recording stops when Smart Cam goes into the background. Beauty adjustment may be skipped if there is insufficient memory.
+
+HEIC validation: on the Android emulator, an HEIC encoder produced visibly corrupted output; 0.11.3 detected the mismatch and retained the JPEG. Successful HEIC quality, compatibility, metadata and crop behavior require testing on a physical device.
