@@ -29,6 +29,8 @@ class AnimalDeviceTest {
     }
     @Test fun aPersonIsNoAnimal() {
         val person = photo("person.png"); val found = AnimalFinder.find(person)
-        assertTrue("found ${found.map { it.name }}", found.isEmpty()); assertFalse(AnimalFinder.isAnimal(person, Rect(170, 60, 290, 210)))
+        assertTrue("found ${found.map { it.name }}", found.isEmpty()); 
+        for (face in listOf(Rect(170, 60, 290, 210), Rect(150, 30, 310, 250), Rect(190, 90, 270, 190)))
+            assertFalse("labels ${AnimalFinder.labels(person, face).map { it.text + it.confidence }}", AnimalFinder.isAnimal(person, face))
     }
 }

@@ -14,7 +14,8 @@ import org.junit.runner.RunWith
 class DocScanDeviceTest {
     @Test fun scansDeskPhoto() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val photo = BitmapFactory.decodeFile(java.io.File(ctx.getExternalFilesDir(null), "desk.png").absolutePath)!!
+        val desk = java.io.File(ctx.getExternalFilesDir(null), "desk.png"); org.junit.Assume.assumeTrue("desk.png was not pushed", desk.exists())
+        val photo = BitmapFactory.decodeFile(desk.absolutePath)!!
         val result = DocScanner.scanPage(photo.copy(Bitmap.Config.ARGB_8888, true)); val page = result.page; val size = result.size
         assertTrue("page edges found", result.found && !result.fromLive)
         java.io.File(ctx.getExternalFilesDir(null), "scan.jpg").outputStream().use { page.compress(Bitmap.CompressFormat.JPEG, 92, it) }

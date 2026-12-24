@@ -28,6 +28,8 @@ object AnimalFinder {
     private val names = listOf("cat", "dog", "bird", "horse", "duck", "penguin", "bear", "cattle", "bull", "turtle", "crocodile", "butterfly", "insect", "herd",
         "himalayan", "shikoku", "shetland sheepdog", "kitten", "puppy", "rabbit", "hamster", "sheep", "goat", "cow", "pet", "animal", "mammal")
     private val breeds = mapOf("himalayan" to "cat", "kitten" to "cat", "shikoku" to "dog", "shetland sheepdog" to "dog", "puppy" to "dog", "herd" to "animal", "mammal" to "animal")
+    private val sure = setOf("cat", "dog", "bird", "horse", "duck", "penguin", "bear", "cattle", "bull", "himalayan", "shikoku", "shetland sheepdog")
+    private val human = setOf("skin", "smile", "hair", "beard", "moustache", "eyelash", "selfie", "bangs", "lipstick", "mouth", "ear", "bride", "model", "baby", "person")
     private val objects by lazy { ObjectDetection.getClient(ObjectDetectorOptions.Builder().setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE).enableMultipleObjects().build()) }
     private val labeler by lazy { ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build()) }
 
@@ -39,7 +41,13 @@ object AnimalFinder {
     }
 
     /** Is this "human" face really an animal's? ML Kit's face detector sometimes takes a cat or dog for a person. */
-    fun isAnimal(picture: Bitmap, face: Rect): Boolean = try { labelArea(picture, padded(face, .15f, picture)) != null } catch (_: Exception) { false }
+    fun isAnimal(picture: Bitmap, face: Rect): Boolean = try { showsAnimal(labels(picture, padded(face, .4f, picture))) } catch (_: Exception) { false }
+    /** Labels of a face alone are shaky, so only a confident, specific animal counts and any sign of a person wins. */
+    internal fun showsAnimal(found: List<ImageLabel>): Boolean = found.any { it.confidence >= .75f && it.text.lowercase(Locale.US) in sure } && found.none { it.text.lowercase(Locale.US) in human }
+    internal fun labels(picture: Bitmap, area: Rect): List<ImageLabel> {
+        val crop = Bitmap.createBitmap(picture, area.left, area.top, area.width(), area.height())
+        try { return Tasks.await(labeler.process(InputImage.fromBitmap(crop, 0))) } finally { if (crop !== picture) crop.recycle() }
+    }
 
     /** Animals in an upright picture, largest first. [people] = people's faces, never taken for an animal's. */
     fun find(picture: Bitmap, people: List<Rect> = emptyList()): List<Animal> {
@@ -84,8 +92,7 @@ object AnimalFinder {
     }
     private fun labelArea(picture: Bitmap, area: Rect): String? {
         if (area.width() < 32 || area.height() < 32) return null
-        val crop = Bitmap.createBitmap(picture, area.left, area.top, area.width(), area.height())
-        try { return nameOf(Tasks.await(labeler.process(InputImage.fromBitmap(crop, 0)))) } finally { if (crop !== picture) crop.recycle() }
+        return nameOf(labels(picture, area))
     }
     private fun padded(r: Rect, by: Float, b: Bitmap): Rect {
         val dx = (r.width() * by).toInt(); val dy = (r.height() * by).toInt()
