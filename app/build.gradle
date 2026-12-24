@@ -2,7 +2,14 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.dawoyan.shiaocam'
  compileSdk 36
- defaultConfig { applicationId 'com.dawoyan.shiaocam'; minSdk 29; targetSdk 35; versionCode 57; versionName '0.25.0'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'; if (project.findProperty('smartCamArm64') == 'true') { ndk { abiFilters 'arm64-v8a' } } }
+ defaultConfig { applicationId 'com.dawoyan.shiaocam'; minSdk 29; targetSdk 35; versionCode 58; versionName '0.25.1'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+  // Phones since about 2017 are arm64. Others: -PsmartCamAbis=armeabi-v7a (old phones) or x86_64 (emulator on a PC).
+  ndk { abiFilters(*(project.findProperty('smartCamAbis') ?: 'arm64-v8a').toString().split(',')) }
+ }
+ buildTypes {
+  // The APK to install: unused code and resources removed. Signed with the same debug key as before, so it updates the installed app.
+  release { minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'; signingConfig signingConfigs.debug }
+ }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {

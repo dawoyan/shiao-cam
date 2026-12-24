@@ -8,4 +8,4 @@ Settings include JPEG or HEIC photo format, AI and beauty controls, portrait col
 
 Android may remove a minimized app from memory; Smart Cam attempts to restore its state when reopened. Recording stops when the app goes into the background. Photo edits use a recovery backup while replacing the original. A physical-device test is still needed for camera compatibility, image processing and interruption recovery.
 
-Build with Android SDK 36 and JDK 17: `./gradlew :app:assembleDebug`. For a smaller ARM64-only APK, add `-PsmartCamArm64=true`. These are debug-signed development builds.
+Build with Android SDK 36 and JDK 17: `./gradlew :app:assembleRelease` makes the small, optimized APK in `app/build/outputs/apk/release`. Android Studio's Run button makes a larger debug build. Both are for 64-bit ARM phones (nearly all since about 2017) and signed with the local debug key, so either one updates the other. For other processors add `-PsmartCamAbis=armeabi-v7a` or `-PsmartCamAbis=x86_64`.

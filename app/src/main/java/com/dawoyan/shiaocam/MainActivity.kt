@@ -380,6 +380,7 @@ class MainActivity : ComponentActivity() {
             val recovered = EditRecovery.recover(applicationContext)
             lastPhoto?.let { latest -> val source = sourceFor(latest); if (source != latest) hideReviewSource(latest, source) }
             main.post { recoveringEdit = !recovered; if (!recovered && !isDestroyed) toast("Photo recovery is pending. Free storage and reopen Smart Cam.") else drainPendingCapture() }
+            tidyStacks()
         }
         window.statusBarColor = Color.BLACK; window.navigationBarColor = Color.BLACK
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -829,17 +830,29 @@ class MainActivity : ComponentActivity() {
     private fun beautifyAnimals(uri: android.net.Uri, strength: Int): Boolean {
         var bitmap: Bitmap? = null; var temp: java.io.File? = null
         try {
+            // Look for animals on a small copy first: most photos have none and need no full-size work.
+            val small = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > 1600) decoder.setTargetSize(maxOf(1, (info.size.width * 1600L / longest).toInt()), maxOf(1, (info.size.height * 1600L / longest).toInt()))
+            }
+            val smallWidth = small.width
+            val people: List<Rect>; val animals: List<AnimalFinder.Animal>
+            try {
+                people = Tasks.await(beautyDetector.process(InputImage.fromBitmap(small, 0))).map { it.boundingBox }.filter { !AnimalFinder.isAnimal(small, it) }
+                animals = AnimalFinder.find(small, people)
+            } finally { small.recycle() }
+            if (animals.isEmpty()) return true
             val photo = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
                 val runtime = Runtime.getRuntime(); val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
                 if (info.size.width.toLong() * info.size.height * 5L > available * 3L / 4L) throw IllegalStateException("Photo is too large for animal beautify")
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; decoder.isMutableRequired = true
             }
             bitmap = photo
-            val people = Tasks.await(beautyDetector.process(InputImage.fromBitmap(photo, 0))).map { it.boundingBox }.filter { !AnimalFinder.isAnimal(photo, it) }
-            val animals = AnimalFinder.find(photo, people)
-            if (animals.isEmpty()) return true
-            val keep = people.map { floatArrayOf(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) }
-            for (a in animals) AnimalBeauty.apply(a.body.left.coerceIn(0, photo.width), a.body.top.coerceIn(0, photo.height), a.body.right.coerceIn(0, photo.width), a.body.bottom.coerceIn(0, photo.height), a.eyes, keep, strength,
+            val k = photo.width.toFloat() / smallWidth
+            fun px(v: Int, limit: Int) = (v * k).roundToInt().coerceIn(0, limit)
+            val keep = people.map { floatArrayOf(it.left * k, it.top * k, it.right * k, it.bottom * k) }
+            for (a in animals) AnimalBeauty.apply(px(a.body.left, photo.width), px(a.body.top, photo.height), px(a.body.right, photo.width), px(a.body.bottom, photo.height), a.eyes.map { AnimalBeauty.Eye(it.x * k, it.y * k, it.r * k) }, keep, strength,
                 { x, y, w, h -> IntArray(w * h).also { photo.getPixels(it, 0, w, x, y, w, h) } }, { x, y, w, h, px -> photo.setPixels(px, 0, w, x, y, w, h) })
             val file = java.io.File.createTempFile("animal-", ".jpg", cacheDir); temp = file
             if (!file.outputStream().use { photo.compress(Bitmap.CompressFormat.JPEG, 97, it) }) return false
@@ -1207,7 +1220,7 @@ class MainActivity : ComponentActivity() {
         shutterFeedback()
     }
     private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long, faceLight: Boolean, animals: Int, hdrCandidates: List<java.io.File>? = null) {
-        if (shots.isEmpty()) { all.forEach { it.delete() }; stackBusy = false; finishTrackedPhoto(sequence, null); toast("Portrait could not be taken"); showIdleStatus(); return }
+        if (shots.isEmpty()) { all.firstOrNull()?.parentFile?.deleteRecursively(); stackBusy = false; finishTrackedPhoto(sequence, null); toast("Portrait could not be taken"); showIdleStatus(); return }
         status.text = "Combining ${shots.size} shots…"
         stacksProcessing++; stackProgress.visibility = View.VISIBLE
         beautyExecutor.execute {
@@ -1246,6 +1259,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 uri?.let { getPreferences(MODE_PRIVATE).edit().putString("stack_" + it.lastPathSegment, all[0].parentFile!!.name).commit() }
+                merged.delete()
             } catch (_: OutOfMemoryError) { if (uri == null) message = "Not enough memory to combine the shots" } catch (e: Exception) { if (uri == null) message = "Portrait stack failed: ${e.message}" }
             main.post {
                 if (isDestroyed) return@post
@@ -1268,6 +1282,41 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) { try { contentResolver.delete(target, null, null) } catch (_: Exception) { }; throw e }
     }
 
+    /** Frees source shots whose photo no longer exists, and saves a portrait that was interrupted while combining. */
+    private fun tidyStacks() {
+        val prefs = getPreferences(MODE_PRIVATE)
+        val owners = prefs.all.filterKeys { it.startsWith("stack_") }.entries.associate { it.value.toString() to it.key }
+        val now = System.currentTimeMillis()
+        java.io.File(filesDir, "photo-stacks").listFiles { f -> f.isDirectory }?.forEach { directory ->
+            // A stack may still be combining in the background.
+            if (now - directory.lastModified() < 10 * 60_000L) return@forEach
+            try {
+                val owner = owners[directory.name]
+                if (owner != null) {
+                    java.io.File(directory, "merged.jpg").delete()
+                    if (photoIsGone(owner.removePrefix("stack_")) && directory.deleteRecursively()) prefs.edit().remove(owner).commit()
+                } else {
+                    val shots = directory.listFiles { f -> f.name.matches(Regex("shot-[0-9]+\\.jpg")) && f.length() > 0 }?.sortedBy { it.name }?.filter { f -> val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(f.absolutePath, o); o.outWidth > 0 } ?: emptyList()
+                    if (shots.isEmpty()) { directory.deleteRecursively(); return@forEach }
+                    val best = java.io.File(directory, "best.txt")
+                    val name = try { best.readText().trim() } catch (_: Exception) { "" }
+                    val shot = shots.firstOrNull { it.name == name } ?: shots.first()
+                    val saved = insertPhoto(shot, "SmartCam_portrait_recovered_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(now) + ".jpg") ?: return@forEach
+                    prefs.edit().putString("stack_" + saved.lastPathSegment, directory.name).commit()
+                    best.writeText(shot.name)
+                    main.post { if (!isDestroyed) { refreshGalleryThumb(); toast("An unfinished portrait was saved to the gallery") } }
+                }
+            } catch (e: Exception) { android.util.Log.w("SmartCamStack", "tidy failed", e) }
+        }
+        // Working files of edits that were interrupted.
+        cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") && now - f.lastModified() > 24 * 3_600_000L }?.forEach { it.delete() }
+    }
+    /** True only when the gallery clearly no longer has the photo; one in the trash still counts as there. */
+    private fun photoIsGone(id: String): Boolean {
+        val uri = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toLongOrNull() ?: return false)
+        val query = Bundle().apply { if (Build.VERSION.SDK_INT >= 30) putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+        return try { contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), query, null)?.use { it.count == 0 } ?: false } catch (_: Exception) { false }
+    }
     private fun stackDirectory(uri: android.net.Uri): java.io.File? {
         val id = getPreferences(MODE_PRIVATE).getString("stack_" + uri.lastPathSegment, null) ?: return null
         if (!id.matches(Regex("[a-f0-9-]{36}"))) return null
@@ -2219,15 +2268,16 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { toast("No app available to share this photo") }
     }
     private fun confirmDeletePhoto(uri: android.net.Uri) {
-        android.app.AlertDialog.Builder(this).setTitle("Delete photo?").setMessage(if (rawFor(uri) != null) "Delete both the JPEG preview and its RAW original?" else "This photo will be permanently deleted.")
+        android.app.AlertDialog.Builder(this).setTitle("Delete photo?").setMessage(if (rawFor(uri) != null) "Delete both the JPEG preview and its RAW original?" else if (stackDirectory(uri) != null) "This photo and its source shots will be permanently deleted." else "This photo will be permanently deleted.")
             .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                 try {
                     val rawUri = rawFor(uri)
-                    val sourceUri = sourceFor(uri)
+                    val sourceUri = sourceFor(uri); val stack = stackDirectory(uri)
                     if (rawUri != null && contentResolver.delete(rawUri, null, null) <= 0) { toast("Could not delete RAW original"); return@setPositiveButton }
                     if (contentResolver.delete(uri, null, null) > 0) {
                         if (sourceUri != uri) try { if (sourceUri.scheme == "file") { sourceUri.path?.let { java.io.File(it).delete() } } else contentResolver.delete(sourceUri, null, null) } catch (_: Exception) { toast("Could not delete original JPEG") }
                         getPreferences(MODE_PRIVATE).edit().remove("raw_" + uri.lastPathSegment).remove("source_" + uri.lastPathSegment).remove("appliedLook_" + uri.lastPathSegment).apply()
+                        if (stack != null && stack.deleteRecursively()) getPreferences(MODE_PRIVATE).edit().remove("stack_" + uri.lastPathSegment).apply()
                         if (lastPhoto == uri) { lastPhoto = null; lastPhoto = reviewPhotos().firstOrNull(); getPreferences(MODE_PRIVATE).edit().putString("lastPhoto",lastPhoto?.toString()).putString("lastMedia",lastPhoto?.toString()).putBoolean("lastMediaVideo",false).apply() }
                         closePhotoViewer(); if (reviewPhotos().isNotEmpty()) openGallery(reviewUri = reviewPhotos().first())
                     } else toast("Could not delete photo")
