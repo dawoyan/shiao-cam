@@ -64,7 +64,7 @@ object PortraitStacker {
         val detector = FaceDetection.getClient(FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL).build())
         try {
             // Every shot is measured in the same place (faces of the first shot that has any), so the numbers compare.
-            var area: Rect? = null
+            var area: Rect? = null; var animalArea: Rect? = null
             val eyes = arrayOfNulls<Float>(shots.size); val lumas = arrayOfNulls<PortraitStack.Luma>(shots.size)
             for ((i, f) in shots.withIndex()) try {
                 val b = DocScanner.decodeUpright(f, 4_000_000L) ?: continue
@@ -74,11 +74,13 @@ object PortraitStacker {
                 val main = faces.filter { it.boundingBox.width() * 2 >= largest }
                 eyes[i] = main.mapNotNull { face -> listOfNotNull(face.leftEyeOpenProbability, face.rightEyeOpenProbability).minOrNull() }.minOrNull()
                 if (area == null && main.isNotEmpty()) area = Rect(main[0].boundingBox).apply { main.forEach { union(it.boundingBox) } }
+                // No person: a pet's face decides which shot is sharpest.
+                if (i == 0 && main.isEmpty()) animalArea = try { AnimalFinder.find(b).firstOrNull()?.let { it.head ?: it.body } } catch (_: Exception) { null }
                 lumas[i] = toLuma(b); b.recycle()
             } catch (_: OutOfMemoryError) { }
             return shots.indices.map { i ->
                 val l = lumas[i]
-                val r = area ?: l?.let { Rect(it.w / 4, it.h / 4, it.w * 3 / 4, it.h * 3 / 4) }
+                val r = area ?: animalArea ?: l?.let { Rect(it.w / 4, it.h / 4, it.w * 3 / 4, it.h * 3 / 4) }
                 PortraitStack.Score(eyes[i], if (l == null || r == null) 0.0 else PortraitStack.sharpness(l, r.left, r.top, r.right, r.bottom))
             }
         } finally { detector.close() }
