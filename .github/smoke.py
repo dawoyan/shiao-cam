@@ -18,7 +18,7 @@ def tap(pattern):
     fail('not on screen: ' + pattern)
 def photos(): return [f for f in sh('ls', '/sdcard/Pictures/Smart\\ Cam/').split() if f.endswith('.jpg') and not f.startswith('.')]
 def fail(why):
-    shot('failed'); print('SCREEN', [t for t in re.findall(r'(?:text|content-desc)="([^"]+)"', ui())]); print(subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout[-9000:]); print(subprocess.run(['adb', 'logcat', '-d', '-s', LOGS], capture_output=True, text=True).stdout[-4000:], flush=True); sys.exit('SMOKE FAILED: ' + why)
+    shot('failed'); print('SCREEN', [t for t in re.findall(r'(?:text|content-desc)="([^"]+)"', ui())]); print(subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout[-9000:]); pid = sh('pidof', P).strip(); print('\n'.join([l[:260] for l in subprocess.run(['adb', 'logcat', '-d', '--pid', pid], capture_output=True, text=True).stdout.splitlines() if ' V ' not in l][-170:]) if pid else 'no process', flush=True); sys.exit('SMOKE FAILED: ' + why)
 def alive():
     if not sh('pidof', P).strip(): fail('app is not running')
     crash = subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout
