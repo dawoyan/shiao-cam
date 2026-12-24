@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
     private var aiEnabled = true
     private var portraitColor = "Natural"
     private var beautyStrength = 0
+    private var autoFaceLight = true
     private val beautyExecutor = Executors.newSingleThreadExecutor()
     private val beautyDetector = FaceDetection.getClient(FaceDetectorOptions.Builder().setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).build())
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
@@ -348,6 +349,7 @@ class MainActivity : ComponentActivity() {
         locationEnabled = getPreferences(MODE_PRIVATE).getBoolean("location", false)
         aiEnabled = getPreferences(MODE_PRIVATE).getBoolean("aiEnabled", true)
         beautyStrength = getPreferences(MODE_PRIVATE).getInt("beautyStrength", 0)
+        autoFaceLight = getPreferences(MODE_PRIVATE).getBoolean("autoFaceLight", true)
         portraitColor = getPreferences(MODE_PRIVATE).getString("portraitColor", "Natural") ?: "Natural"
         if (!getPreferences(MODE_PRIVATE).contains("defaultLook") && portraitColor in listOf("iPhone", "Pixel")) getPreferences(MODE_PRIVATE).edit().putString("defaultLook", PhotoLook(base = portraitColor).json().toString()).apply()
         val lookPrefs = getPreferences(MODE_PRIVATE)
@@ -697,6 +699,7 @@ class MainActivity : ComponentActivity() {
         lookLocation()?.let { updateLookLocation(it) }
         val capturedLook = currentLook()
         val capturedStrength = if (aiEnabled && !raw) beautyStrength else 0
+        val capturedFaceLight = autoFaceLight
         photosInFlight++
         val name = "SmartCam_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis())
         val metadata = ImageCapture.Metadata().apply { location = currentLocation() }
@@ -712,10 +715,11 @@ class MainActivity : ComponentActivity() {
             if (completed) return
             completed = true
             val needsRender = capturedLook != PhotoLook() || useHeic
-            if (capturedStrength > 0 || needsRender) {
+            if (capturedStrength > 0 || needsRender || capturedFaceLight) {
                 status.text = "Finishing photo…"
                 beautyExecutor.execute {
                     val beautyOk = capturedStrength == 0 || beautifyPhoto(uri, capturedStrength)
+                    val faceLightOk = !capturedFaceLight || brightenBacklitFaces(uri)
                     val preferred = if (needsRender) exportReview(uri, capturedLook, useHeic) else uri
                     val heicFailed = useHeic && preferred == null
                     val saved = preferred ?: if (heicFailed && capturedLook != PhotoLook()) exportReview(uri, capturedLook, false) else null
@@ -729,7 +733,7 @@ class MainActivity : ComponentActivity() {
                     } else if (saved != null && finalUri != uri) {
                         try { contentResolver.delete(uri, null, null) } catch (_: Exception) { }
                     }
-                    main.post { if (!isDestroyed) { finishTrackedPhoto(sequence, finalUri); if (saved == null) toast(if (useHeic) "HEIC or color processing failed; original JPEG kept" else "Color processing failed; original JPEG kept") else if (heicFailed) toast("HEIC unavailable; saved JPEG with selected color") else if (!beautyOk) toast("Beauty adjustment could not be completed") } }
+                    main.post { if (!isDestroyed) { finishTrackedPhoto(sequence, finalUri); if (saved == null) toast(if (useHeic) "HEIC or color processing failed; original JPEG kept" else "Color processing failed; original JPEG kept") else if (heicFailed) toast("HEIC unavailable; saved JPEG with selected color") else if (!beautyOk) toast("Beauty adjustment could not be completed") else if (!faceLightOk) toast("Face brightening could not be completed") } }
                 }
             } else {
                 if (rawUri != null) getPreferences(MODE_PRIVATE).edit().putString("raw_" + uri.lastPathSegment, rawUri.toString()).putString("appliedLook_" + uri.lastPathSegment, capturedLook.json().toString()).apply()
@@ -792,6 +796,30 @@ class MainActivity : ComponentActivity() {
             return result
         } catch (_: Exception) { result?.let { try { contentResolver.delete(it,null,null) } catch (_: Exception) { } }; return null }
         finally { source?.delete(); encoded?.delete() }
+    }
+    private fun brightenBacklitFaces(uri: android.net.Uri): Boolean {
+        var bitmap: Bitmap? = null; var temp: java.io.File? = null
+        try {
+            val faces = Tasks.await(beautyDetector.process(InputImage.fromFilePath(this, uri)))
+            if (faces.isEmpty()) return true
+            val exif = contentResolver.openInputStream(uri)!!.use { ExifInterface(it) }
+            bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                val runtime = Runtime.getRuntime(); val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                if (info.size.width.toLong() * info.size.height * 5L > available * 3L / 4L) throw IllegalStateException("Photo is too large for face brightening")
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE; decoder.isMutableRequired = true
+            }
+            if (!FaceLight.apply(bitmap, faces.map { it.boundingBox })) return true
+            val file = java.io.File.createTempFile("face-light-", ".jpg", cacheDir); temp = file
+            if (!file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 97, it) }) return false
+            ExifInterface(file.absolutePath).apply {
+                for (tag in listOf(ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED, ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_ISO_SPEED_RATINGS, ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_GPS_LATITUDE, ExifInterface.TAG_GPS_LATITUDE_REF, ExifInterface.TAG_GPS_LONGITUDE, ExifInterface.TAG_GPS_LONGITUDE_REF, ExifInterface.TAG_GPS_ALTITUDE, ExifInterface.TAG_GPS_ALTITUDE_REF, ExifInterface.TAG_GPS_TIMESTAMP, ExifInterface.TAG_GPS_DATESTAMP, ExifInterface.TAG_FLASH, ExifInterface.TAG_WHITE_BALANCE)) exif.getAttribute(tag)?.let { setAttribute(tag, it) }
+                setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString()); saveAttributes()
+            }
+            val saved = EditRecovery.replace(applicationContext, uri, file)
+            if (!saved && !EditRecovery.recover(applicationContext)) recoveringEdit = true
+            return saved
+        } catch (_: Exception) { return false } catch (_: OutOfMemoryError) { return false }
+        finally { bitmap?.recycle(); temp?.delete() }
     }
     private fun beautifyPhoto(uri: android.net.Uri, strength: Int): Boolean {
         var temp: java.io.File? = null
@@ -993,6 +1021,7 @@ class MainActivity : ComponentActivity() {
         val sequence = beginPhoto()
         ultraBusy = true
         val count = 6; val stamp = System.currentTimeMillis()
+        val faceLight = autoFaceLight
         val files = (0 until count).map { java.io.File(cacheDir, "ultra-$stamp-$it.jpg") }
         val ok = BooleanArray(count); var finished = 0
         lockExposure(true); vibrateShutter(); photosInFlight++
@@ -1001,7 +1030,7 @@ class MainActivity : ComponentActivity() {
             ok[i] = success; finished++
             if (success && ok.count { it } == 1) showCapturedFrame(sequence, ImageDecoder.createSource(files[i]))
             status.text = "Ultra · hold still · $finished/$count"
-            if (finished == count) { photosInFlight = maxOf(0, photosInFlight - 1); lockExposure(false); vibrateShutter(); mergeUltra(files.filterIndexed { k, _ -> ok[k] }, files, sequence) }
+            if (finished == count) { photosInFlight = maxOf(0, photosInFlight - 1); lockExposure(false); vibrateShutter(); mergeUltra(files.filterIndexed { k, _ -> ok[k] }, files, sequence, faceLight) }
         }
         for (i in 0 until count) shot.takePicture(ImageCapture.OutputFileOptions.Builder(files[i]).build(), ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) = one(i, true)
@@ -1009,7 +1038,7 @@ class MainActivity : ComponentActivity() {
         })
         shutterFeedback()
     }
-    private fun mergeUltra(shots: List<java.io.File>, all: List<java.io.File>, sequence: Long) {
+    private fun mergeUltra(shots: List<java.io.File>, all: List<java.io.File>, sequence: Long, faceLight: Boolean) {
         status.text = "Merging ${shots.size} shots…"
         beautyExecutor.execute {
             var uri: android.net.Uri? = null; var message: String
@@ -1028,6 +1057,7 @@ class MainActivity : ComponentActivity() {
                     tmp.delete()
                 }
             } catch (_: OutOfMemoryError) { message = "Not enough memory to merge the shots" } catch (e: Exception) { message = "Ultra failed: ${e.message}" }
+            val faceLightOk = !faceLight || uri == null || brightenBacklitFaces(uri!!)
             all.forEach { it.delete() }
             main.post {
                 if (isDestroyed) return@post
@@ -1035,7 +1065,7 @@ class MainActivity : ComponentActivity() {
                 val saved = uri
                 finishTrackedPhoto(sequence, saved)
                 if (saved == null) { toast(message); showIdleStatus() }
-                else { statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved" }
+                else { statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved"; if (!faceLightOk) toast("Face brightening could not be completed") }
             }
         }
     }
@@ -1061,7 +1091,7 @@ class MainActivity : ComponentActivity() {
         val canBracket = supported && (targets[3] != originalIndex || targets[4] != originalIndex)
         val metadata = ImageCapture.Metadata().apply { location = currentLocation() }
         lookLocation()?.let { updateLookLocation(it) }
-        val look = currentLook(); val strength = if (aiEnabled) beautyStrength else 0; val useHeic = photoFormat == "HEIC"
+        val look = currentLook(); val strength = if (aiEnabled) beautyStrength else 0; val useHeic = photoFormat == "HEIC"; val faceLight = autoFaceLight
         val requestedZoom = activeCamera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
         val zoomProbe = stillZoom.arm()
         shot.flashMode = ImageCapture.FLASH_MODE_OFF; exposure.isEnabled = false; photosInFlight++
@@ -1075,7 +1105,7 @@ class MainActivity : ComponentActivity() {
                 val neutral = files.take(3).filterIndexed { i, _ -> success[i] }
                 val usable = if (neutral.isNotEmpty()) neutral else files.filterIndexed { i, _ -> success[i] }
                 val brackets = if (canBracket && neutral.isNotEmpty()) listOfNotNull(files[3].takeIf { success[3] }, files[4].takeIf { success[4] }) else emptyList()
-                finishPortraitStack(usable, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence, brackets)
+                finishPortraitStack(usable, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence, faceLight, brackets)
             }
             if (supported) {
                 val restore = activeCamera.cameraControl.setExposureCompensationIndex(originalIndex)
@@ -1113,7 +1143,7 @@ class MainActivity : ComponentActivity() {
         val files = List(STACK_SHOTS) { java.io.File(directory, "shot-$it.jpg") }
         val ok = BooleanArray(STACK_SHOTS); var finished = 0
         lookLocation()?.let { updateLookLocation(it) }
-        val look = currentLook(); val strength = if (aiEnabled) beautyStrength else 0; val useHeic = photoFormat == "HEIC"
+        val look = currentLook(); val strength = if (aiEnabled) beautyStrength else 0; val useHeic = photoFormat == "HEIC"; val faceLight = autoFaceLight
         val metadata = ImageCapture.Metadata().apply { location = currentLocation() }
         val requestedZoom = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
         val zoomProbe = stillZoom.arm()
@@ -1130,7 +1160,7 @@ class MainActivity : ComponentActivity() {
             stackBusy = false
             if (isDestroyed) return
             vibrateShutter()
-            finishPortraitStack(files.filterIndexed { k, _ -> ok[k] }, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence)
+            finishPortraitStack(files.filterIndexed { k, _ -> ok[k] }, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence, faceLight)
         }
         for (i in 0 until STACK_SHOTS) shot.takePicture(ImageCapture.OutputFileOptions.Builder(files[i]).setMetadata(metadata).build(), ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) = one(i, true)
@@ -1138,12 +1168,13 @@ class MainActivity : ComponentActivity() {
         })
         shutterFeedback()
     }
-    private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long, hdrCandidates: List<java.io.File>? = null) {
+    private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long, faceLight: Boolean, hdrCandidates: List<java.io.File>? = null) {
         if (shots.isEmpty()) { all.forEach { it.delete() }; stackBusy = false; finishTrackedPhoto(sequence, null); toast("Portrait could not be taken"); showIdleStatus(); return }
         status.text = "Combining ${shots.size} shots…"
         stacksProcessing++; stackProgress.visibility = View.VISIBLE
         beautyExecutor.execute {
             var uri: android.net.Uri? = null; var message = "Portrait could not be saved"
+            var faceLightOk = true
             val merged = java.io.File(all[0].parentFile, "merged.jpg")
             try {
                 val best: java.io.File
@@ -1169,6 +1200,7 @@ class MainActivity : ComponentActivity() {
                     // The same finishing steps as a normal photo: zoom the camera did not apply, beauty, colors and HEIC.
                     if (requestedZoom > 1.01f) zoomProbe.await(1500)?.let { StillZoom.missingFactor(requestedZoom, it) }?.takeIf { it > 1f }?.let { StillZoom.cropCenter(this, saved, it) }
                     if (strength > 0) beautifyPhoto(saved, strength)
+                    if (faceLight) faceLightOk = brightenBacklitFaces(saved)
                     if (look != PhotoLook() || useHeic) {
                         val styled = exportReview(saved, look, useHeic) ?: if (useHeic && look != PhotoLook()) exportReview(saved, look, false) else null
                         if (styled != null) { uri = styled; try { contentResolver.delete(saved, null, null) } catch (_: Exception) { } }
@@ -1182,7 +1214,7 @@ class MainActivity : ComponentActivity() {
                 val saved = uri
                 finishTrackedPhoto(sequence, saved)
                 if (saved == null) { toast(message); showIdleStatus() }
-                else { statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved" }
+                else { statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved"; if (!faceLightOk) toast("Face brightening could not be completed") }
             }
         }
     }
@@ -1722,6 +1754,8 @@ class MainActivity : ComponentActivity() {
         beauty.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onStartTrackingTouch(s: SeekBar?) {} ; override fun onStopTrackingTouch(s: SeekBar?) {} ; override fun onProgressChanged(s: SeekBar?, value: Int, user: Boolean) { if (user) { beautyStrength = value; beautyLabel.text = "Beautify: $value%"; getPreferences(MODE_PRIVATE).edit().putInt("beautyStrength", value).apply() } } })
         content.addView(aiSwitch); content.addView(beautyLabel); content.addView(beauty)
         content.addView(TextView(this).apply { text = "Softens skin and adjusts eyes, nose and lips on detected faces. Processing stays on your device."; textSize = 12f })
+        content.addView(Switch(this).apply { text = "Brighten backlit faces"; isChecked = autoFaceLight; setOnCheckedChangeListener { _, checked -> autoFaceLight = checked; getPreferences(MODE_PRIVATE).edit().putBoolean("autoFaceLight", checked).apply() } })
+        content.addView(TextView(this).apply { text = "Gently brightens detected dark faces after capture while leaving the background unchanged. RAW originals are not modified."; textSize = 12f })
         val formatHeading = TextView(this).apply { text = "Photo format"; textSize = 18f; setTypeface(null,Typeface.BOLD); setPadding(0,dp(16),0,dp(4)) }; content.addView(formatHeading)
         val formats = arrayOf("JPEG", "HEIC")
         val formatSpinner = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, formats); setSelection(formats.indexOf(photoFormat).coerceAtLeast(0)) }
@@ -1944,8 +1978,8 @@ class MainActivity : ComponentActivity() {
                 for (style in arrayOf("Natural", "iPhone", "Pixel")) styles.addView(action(style, "Preview $style coloring") { selectLook(PhotoLook(base = style)) }, LinearLayout.LayoutParams(dp(84),dp(48)))
                 styles.addView(iconAction(R.drawable.ic_tune, "Custom color") {
                     val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),dp(8)) }
-                    val sample = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK); setImageDrawable(picture.drawable) }
-                    extraPreview = sample; content.addView(sample, LinearLayout.LayoutParams(-1, dp(170)))
+                    val sample = ZoomablePhotoView(this).apply { setBackgroundColor(Color.BLACK); setImageDrawable(picture.drawable) }
+                    extraPreview = sample
                     content.addView(TextView(this).apply { text = "Base look"; textSize = 12f })
                     val baseChoices = arrayOf("Natural", "iPhone", "Pixel")
                     var previousCustomBase = look.base
@@ -1954,8 +1988,12 @@ class MainActivity : ComponentActivity() {
                     content.addView(baseSpinner)
                     content.addView(TextView(this).apply { text = "Adjustments use the JPEG preview; the DNG stays unchanged."; textSize = 12f })
                     fun slider(label: String, min: Int, max: Int, value: Int, update: (Int) -> PhotoLook) {
-                        val heading = TextView(this).apply { text = "$label: $value"; setPadding(0,dp(4),0,0) }; content.addView(heading)
+                        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                        val heading = TextView(this).apply { text = "$label: $value"; setPadding(0,dp(4),0,0) }
                         val seek = SeekBar(this).apply { this.max = max-min; progress = value-min; contentDescription = label }
+                        row.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+                        row.addView(iconAction(R.drawable.ic_reset, "Reset $label") { seek.progress = -min; heading.text = "$label: 0"; selectLook(update(0)) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+                        content.addView(row)
                         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                             override fun onStartTrackingTouch(s: SeekBar?) {}
                             override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -1969,8 +2007,12 @@ class MainActivity : ComponentActivity() {
                     slider("Saturation",-100,100,look.saturation) { look.copy(saturation = it) }
                     slider("Sharpening",0,100,look.sharpen) { look.copy(sharpen = it) }
                     val controls = ScrollView(this).apply { addView(content) }
-                    val dialog = android.app.AlertDialog.Builder(this).setTitle("Custom color").setView(controls).setPositiveButton("Done", null).setNeutralButton("Save preset", null).create()
-                    dialog.setOnShowListener { dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener { saveNamedLook(look) } }
+                    val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    layout.addView(sample, LinearLayout.LayoutParams(-1, minOf(dp(250), resources.displayMetrics.heightPixels * 3 / 10)))
+                    layout.addView(TextView(this).apply { text = "Pinch or double tap the photo to zoom; drag to move"; gravity = Gravity.CENTER; textSize = 12f }, LinearLayout.LayoutParams(-1, -2))
+                    layout.addView(controls, LinearLayout.LayoutParams(-1, 0, 1f))
+                    val dialog = android.app.AlertDialog.Builder(this).setTitle("Custom color").setView(layout).setPositiveButton("Done", null).setNeutralButton("Save preset", null).create()
+                    dialog.setOnShowListener { dialog.window?.setLayout(-1, (resources.displayMetrics.heightPixels * .9f).toInt()); dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener { saveNamedLook(look) } }
                     dialog.setOnDismissListener { extraPreview = null }
                     dialog.show()
                 }, LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginStart = dp(6) })
