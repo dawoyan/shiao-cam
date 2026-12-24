@@ -188,6 +188,10 @@ class MainActivity : ComponentActivity() {
     private val displayExecutor = Executors.newSingleThreadExecutor()
     private var captureGeneration = 0
     private var lastPhoto: android.net.Uri? = null
+    private var photoSequence = 0L
+    private var pendingPhotoSequence: Long? = null
+    private var pendingPhotoFrame: Bitmap? = null
+    private var pendingPhotoViewer: View? = null
     private var photoViewer: View? = null
     private var resetLookInViewer: (() -> Unit)? = null
     private var cropEditor: View? = null
@@ -261,8 +265,6 @@ class MainActivity : ComponentActivity() {
             shutterBlink.animate().cancel(); shutterBlink.alpha = 1f; shutterBlink.visibility = View.VISIBLE
             shutterBlink.animate().alpha(0f).setDuration(260).withEndAction { shutterBlink.visibility = View.GONE }.start(); return
         }
-        val side = dp(56); val ts = side.toFloat() / maxOf(1, minOf(frame.width, frame.height))
-        val thumb = Bitmap.createScaledBitmap(frame, maxOf(1, (frame.width * ts).toInt()), maxOf(1, (frame.height * ts).toInt()), true)
         val radius = dp(28).toFloat()
         val flyer = ImageView(this).apply {
             setImageBitmap(frame); scaleType = ImageView.ScaleType.FIT_XY
@@ -278,16 +280,60 @@ class MainActivity : ComponentActivity() {
         flyer.animate().alpha(1f).scaleX(.9f).scaleY(.9f).setDuration(70).withEndAction {
             flyer.animate().scaleX(scale).scaleY(scale).translationX(dx).translationY(dy).setDuration(380).setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).withEndAction {
                 cameraRoot.removeView(flyer); frame.recycle()
-                galleryButton.setImageBitmap(thumb); galleryButton.scaleType = ImageView.ScaleType.CENTER_CROP
                 galleryButton.animate().cancel(); galleryButton.scaleX = 1.18f; galleryButton.scaleY = 1.18f; galleryButton.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
             }.start()
         }.start()
     }
     private fun refreshGalleryThumb(uri: android.net.Uri? = lastPhoto) {
         if (uri == null) return
+        val sequence = photoSequence
         beautyExecutor.execute {
             val thumb = try { contentResolver.loadThumbnail(uri, android.util.Size(dp(112), dp(112)), null) } catch (_: Exception) { null }
-            main.post { if (thumb != null && !isDestroyed) { galleryButton.setImageBitmap(thumb); galleryButton.scaleType = ImageView.ScaleType.CENTER_CROP } }
+            main.post { if (thumb != null && !isDestroyed && sequence == photoSequence && pendingPhotoSequence == null) { galleryButton.setImageBitmap(thumb); galleryButton.scaleType = ImageView.ScaleType.CENTER_CROP } }
+        }
+    }
+    private fun beginPhoto(): Long {
+        val sequence = ++photoSequence
+        pendingPhotoSequence = sequence
+        pendingPhotoFrame = try { preview.bitmap } catch (_: Exception) { null }
+        pendingPhotoFrame?.let { galleryButton.setImageBitmap(it); galleryButton.scaleType = ImageView.ScaleType.CENTER_CROP }
+        return sequence
+    }
+    private fun showPendingPhoto() {
+        val viewer = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); isClickable = true }
+        val image = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(pendingPhotoFrame); contentDescription = "Latest capture preview" }
+        viewer.addView(image, FrameLayout.LayoutParams(-1, -1))
+        val message = TextView(this).apply { text = "Processing latest photo…"; setTextColor(Color.WHITE); setBackgroundColor(0x99000000.toInt()); gravity = Gravity.CENTER; textSize = 16f; setPadding(dp(16), dp(12), dp(16), dp(12)) }
+        viewer.addView(message, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        val back = iconAction(R.drawable.ic_back, "Back to camera") { closePhotoViewer() }
+        viewer.addView(back, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.TOP or Gravity.START))
+        photoViewer = viewer; pendingPhotoViewer = viewer
+        cameraRoot.addView(viewer, FrameLayout.LayoutParams(-1, -1))
+    }
+    private fun showCapturedFrame(sequence: Long, source: ImageDecoder.Source) {
+        displayExecutor.execute {
+            val bitmap = try { ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > 1600) decoder.setTargetSize(maxOf(1, info.size.width * 1600 / longest), maxOf(1, info.size.height * 1600 / longest))
+            } } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+            main.post {
+                if (bitmap != null && sequence == photoSequence && pendingPhotoSequence == sequence && !isDestroyed) {
+                    pendingPhotoFrame = bitmap
+                    (pendingPhotoViewer as? FrameLayout)?.getChildAt(0)?.let { (it as? ImageView)?.setImageBitmap(bitmap) }
+                    galleryButton.setImageBitmap(bitmap); galleryButton.scaleType = ImageView.ScaleType.CENTER_CROP
+                }
+            }
+        }
+    }
+    private fun finishTrackedPhoto(sequence: Long, uri: android.net.Uri?) {
+        if (sequence != photoSequence) return
+        pendingPhotoSequence = null
+        pendingPhotoFrame = null
+        if (uri != null) finishPhoto(uri) else refreshGalleryThumb()
+        if (photoViewer === pendingPhotoViewer && pendingPhotoViewer != null) {
+            closePhotoViewer()
+            if (uri != null) openGallery(reviewUri = uri) else toast("Photo could not be saved")
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -639,6 +685,7 @@ class MainActivity : ComponentActivity() {
         if (selectedMode == "Panorama") { takePanoramaShot(shot); return }
         if (selectedMode == "Ultra") { takeUltraBurst(shot); return }
         if (selectedMode == "Portrait stack") { takePortraitStack(shot); return }
+        val sequence = beginPhoto()
         val raw = rawCaptureEnabled
         val useHeic = photoFormat == "HEIC"
         lookLocation()?.let { updateLookLocation(it) }
@@ -658,7 +705,6 @@ class MainActivity : ComponentActivity() {
         fun complete(uri: android.net.Uri, rawUri: android.net.Uri?) {
             if (completed) return
             completed = true
-            lastPhoto = uri; getPreferences(MODE_PRIVATE).edit().putString("lastPhoto",uri.toString()).putString("lastMedia",uri.toString()).putBoolean("lastMediaVideo",false).apply()
             val needsRender = capturedLook != PhotoLook() || useHeic
             if (capturedStrength > 0 || needsRender) {
                 status.text = "Finishing photo…"
@@ -677,11 +723,11 @@ class MainActivity : ComponentActivity() {
                     } else if (saved != null && finalUri != uri) {
                         try { contentResolver.delete(uri, null, null) } catch (_: Exception) { }
                     }
-                    main.post { if (!isDestroyed) { finishPhoto(finalUri); if (saved == null) toast(if (useHeic) "HEIC or color processing failed; original JPEG kept" else "Color processing failed; original JPEG kept") else if (heicFailed) toast("HEIC unavailable; saved JPEG with selected color") else if (!beautyOk) toast("Beauty adjustment could not be completed") } }
+                    main.post { if (!isDestroyed) { finishTrackedPhoto(sequence, finalUri); if (saved == null) toast(if (useHeic) "HEIC or color processing failed; original JPEG kept" else "Color processing failed; original JPEG kept") else if (heicFailed) toast("HEIC unavailable; saved JPEG with selected color") else if (!beautyOk) toast("Beauty adjustment could not be completed") } }
                 }
             } else {
                 if (rawUri != null) getPreferences(MODE_PRIVATE).edit().putString("raw_" + uri.lastPathSegment, rawUri.toString()).putString("appliedLook_" + uri.lastPathSegment, capturedLook.json().toString()).apply()
-                finishPhoto(uri)
+                finishTrackedPhoto(sequence, uri)
             }
         }
         // Some cameras zoom the preview but not the still capture: check the zoom the still really
@@ -705,13 +751,14 @@ class MainActivity : ComponentActivity() {
                 if (zoomProbe.sensorTimestampNs > 0) lastShutterLag = "frame ${(zoomProbe.sensorTimestampNs - pressNs) / 1_000_000} ms after press, saved ${(SystemClock.elapsedRealtimeNanos() - pressNs) / 1_000_000} ms, ${if (raw) "RAW + JPEG" else "JPEG"}"
                 shutterLog("imageSaved frameAt=${if (zoomProbe.sensorTimestampNs > 0) (zoomProbe.sensorTimestampNs - pressNs) / 1_000_000 else "?"} ms")
                 val uri = result.savedUri
-                if (uri == null) { photosInFlight = maxOf(0, photosInFlight - 1); toast("Photo could not be saved"); return }
+                if (uri == null) { photosInFlight = maxOf(0, photosInFlight - 1); finishTrackedPhoto(sequence, null); toast("Photo could not be saved"); return }
+                if (!raw || result.imageFormat != android.graphics.ImageFormat.RAW_SENSOR) showCapturedFrame(sequence, ImageDecoder.createSource(contentResolver, uri))
                 if (!raw) { completeZoomed(uri, null); return }
                 if (result.imageFormat == android.graphics.ImageFormat.RAW_SENSOR) dng = uri else jpeg = uri
                 if (jpeg != null && dng != null) completeZoomed(jpeg!!, dng)
             }
             override fun onError(e: ImageCaptureException) {
-                if (jpeg != null) completeZoomed(jpeg!!, dng) else photosInFlight = maxOf(0, photosInFlight - 1)
+                if (jpeg != null) completeZoomed(jpeg!!, dng) else { photosInFlight = maxOf(0, photosInFlight - 1); finishTrackedPhoto(sequence, null) }
                 toast("Capture incomplete: ${e.message}")
             }
         }
@@ -937,6 +984,7 @@ class MainActivity : ComponentActivity() {
     // ---------------- Ultra (burst merge) ----------------
     private fun takeUltraBurst(shot: ImageCapture) {
         if (ultraBusy) { toast("Still merging the last Ultra photo"); return }
+        val sequence = beginPhoto()
         ultraBusy = true
         val count = 6; val stamp = System.currentTimeMillis()
         val files = (0 until count).map { java.io.File(cacheDir, "ultra-$stamp-$it.jpg") }
@@ -945,8 +993,9 @@ class MainActivity : ComponentActivity() {
         status.text = "Ultra · hold still…"
         fun one(i: Int, success: Boolean) {
             ok[i] = success; finished++
+            if (success && ok.count { it } == 1) showCapturedFrame(sequence, ImageDecoder.createSource(files[i]))
             status.text = "Ultra · hold still · $finished/$count"
-            if (finished == count) { photosInFlight = maxOf(0, photosInFlight - 1); lockExposure(false); vibrateShutter(); mergeUltra(files.filterIndexed { k, _ -> ok[k] }, files) }
+            if (finished == count) { photosInFlight = maxOf(0, photosInFlight - 1); lockExposure(false); vibrateShutter(); mergeUltra(files.filterIndexed { k, _ -> ok[k] }, files, sequence) }
         }
         for (i in 0 until count) shot.takePicture(ImageCapture.OutputFileOptions.Builder(files[i]).build(), ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) = one(i, true)
@@ -954,7 +1003,7 @@ class MainActivity : ComponentActivity() {
         })
         shutterFeedback()
     }
-    private fun mergeUltra(shots: List<java.io.File>, all: List<java.io.File>) {
+    private fun mergeUltra(shots: List<java.io.File>, all: List<java.io.File>, sequence: Long) {
         status.text = "Merging ${shots.size} shots…"
         beautyExecutor.execute {
             var uri: android.net.Uri? = null; var message: String
@@ -978,8 +1027,9 @@ class MainActivity : ComponentActivity() {
                 if (isDestroyed) return@post
                 ultraBusy = false
                 val saved = uri
+                finishTrackedPhoto(sequence, saved)
                 if (saved == null) { toast(message); showIdleStatus() }
-                else { lastPhoto = saved; getPreferences(MODE_PRIVATE).edit().putString("lastPhoto", saved.toString()).putString("lastMedia", saved.toString()).putBoolean("lastMediaVideo", false).apply(); refreshGalleryThumb(saved); statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved" }
+                else { statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved" }
             }
         }
     }
@@ -987,6 +1037,7 @@ class MainActivity : ComponentActivity() {
     // ---------------- Portrait stack (one tap, several shots, one better portrait) ----------------
     private fun takePortraitStack(shot: ImageCapture) {
         if (stackBusy) { toast("Still finishing the last portrait"); return }
+        val sequence = beginPhoto()
         stackBusy = true
         val stamp = System.currentTimeMillis()
         val files = List(STACK_SHOTS) { java.io.File(cacheDir, "stack-$stamp-$it.jpg") }
@@ -1002,12 +1053,13 @@ class MainActivity : ComponentActivity() {
         status.text = "Portrait stack · hold still…"
         fun one(i: Int, success: Boolean) {
             ok[i] = success; finished++
+            if (success && ok.count { it } == 1) showCapturedFrame(sequence, ImageDecoder.createSource(files[i]))
             status.text = "Portrait stack · hold still · $finished/$STACK_SHOTS"
             if (finished < STACK_SHOTS) return
             photosInFlight = maxOf(0, photosInFlight - 1); lockExposure(false); shot.flashMode = flash
             if (isDestroyed) { files.forEach { it.delete() }; return }
             vibrateShutter()
-            finishPortraitStack(files.filterIndexed { k, _ -> ok[k] }, files, look, strength, useHeic, requestedZoom, zoomProbe)
+            finishPortraitStack(files.filterIndexed { k, _ -> ok[k] }, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence)
         }
         for (i in 0 until STACK_SHOTS) shot.takePicture(ImageCapture.OutputFileOptions.Builder(files[i]).setMetadata(metadata).build(), ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) = one(i, true)
@@ -1015,8 +1067,8 @@ class MainActivity : ComponentActivity() {
         })
         shutterFeedback()
     }
-    private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending) {
-        if (shots.isEmpty()) { all.forEach { it.delete() }; stackBusy = false; toast("Portrait could not be taken"); showIdleStatus(); return }
+    private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long) {
+        if (shots.isEmpty()) { all.forEach { it.delete() }; stackBusy = false; finishTrackedPhoto(sequence, null); toast("Portrait could not be taken"); showIdleStatus(); return }
         status.text = "Combining ${shots.size} shots…"
         beautyExecutor.execute {
             var uri: android.net.Uri? = null; var message = "Portrait could not be saved"
@@ -1046,8 +1098,9 @@ class MainActivity : ComponentActivity() {
                 if (isDestroyed) return@post
                 stackBusy = false
                 val saved = uri
+                finishTrackedPhoto(sequence, saved)
                 if (saved == null) { toast(message); showIdleStatus() }
-                else { finishPhoto(saved); statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved" }
+                else { statusHold = SystemClock.elapsedRealtime() + 4500; status.text = "$message · saved" }
             }
         }
     }
@@ -1565,6 +1618,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun openGallery(zoomOnOpen: Boolean = false, reviewUri: android.net.Uri? = null) {
         if (photoViewer != null) return
+        if (reviewUri == null && pendingPhotoSequence != null) { showPendingPhoto(); return }
         lookLocation()?.let { updateLookLocation(it) }
         val prefs = getPreferences(MODE_PRIVATE)
         if (reviewUri == null && prefs.getBoolean("lastMediaVideo", false)) {
@@ -1848,7 +1902,7 @@ class MainActivity : ComponentActivity() {
                 } catch (_: Exception) { toast("Could not delete photo") }
             }.show()
     }
-    private fun closePhotoViewer() { resetLookInViewer = null; photoViewer?.let { cameraRoot.removeView(it) }; photoViewer = null }
+    private fun closePhotoViewer() { resetLookInViewer = null; photoViewer?.let { cameraRoot.removeView(it) }; photoViewer = null; pendingPhotoViewer = null }
     override fun onSaveInstanceState(outState: Bundle) { outState.putBoolean("showingPhoto", photoViewer != null); outState.putInt("facing",facing); outState.putInt("flash",flash); outState.putFloat("zoom",camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f); super.onSaveInstanceState(outState) }
     private fun showDiagnostics() { val m = getSystemService(CAMERA_SERVICE) as CameraManager; val report = JSONObject().put("lastShutter", lastShutterLag).put("device",Build.MODEL).put("manufacturer",Build.MANUFACTURER).put("android",Build.VERSION.RELEASE); val lenses = JSONArray(); try { for(id in m.cameraIdList) { val c=m.getCameraCharacteristics(id); val map=c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP); val lens=JSONObject().put("id",id).put("facing",c.get(CameraCharacteristics.LENS_FACING)).put("hardwareLevel",c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)).put("focalLengths",c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString()).put("apertures",c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.joinToString()).put("sensorSize",c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.toString()).put("isoRange",c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.toString()).put("exposureTimeRangeNs",c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.toString()).put("capabilities",c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.joinToString()).put("jpegSizes",map?.getOutputSizes(android.graphics.ImageFormat.JPEG)?.joinToString()); if(Build.VERSION.SDK_INT >= 28) lens.put("physicalCameraIds",c.physicalCameraIds.joinToString()); lenses.put(lens) }; report.put("cameras",lenses); openFileOutput("device-profile.json",MODE_PRIVATE).use { it.write(report.toString(2).toByteArray()) } } catch(e: Exception) { report.put("error",e.toString()) }; android.app.AlertDialog.Builder(this).setTitle("Camera diagnostics").setMessage(report.toString(2)).setPositiveButton("Share") { _,_ -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,report.toString(2)),"Share diagnostics")) }.setNegativeButton("Close",null).show() }
     private fun toast(message: String) = Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
