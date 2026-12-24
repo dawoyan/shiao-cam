@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var panoDone: TextView
     private var macroZoomSet = false
     private var macroHint = "Macro · tap to focus"
-    private val cameraModes = setOf("Document", "Macro", "Ultra", "Panorama", "Portrait stack")
+    private val cameraModes = setOf("Document", "Macro", "Ultra", "Panorama", "Portrait stack", "Portrait HDR")
     private var ultraBusy = false
     private var stackBusy = false
     private var stacksProcessing = 0
@@ -398,7 +398,7 @@ class MainActivity : ComponentActivity() {
         flashButton = iconAction(R.drawable.ic_flash_off, "Flash off") { if (camera?.cameraInfo?.hasFlashUnit() == true) { flash = if (flash == ImageCapture.FLASH_MODE_OFF) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF; capture?.flashMode = flash; updateFlash() } }
         top.addView(flashButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         timerButton = action("", "Self timer") { timerSeconds = when(timerSeconds) { 0 -> 3; 3 -> 10; else -> 0 }; updateTimerButton() }.apply { setPadding(dp(10),0,dp(10),0); compoundDrawablePadding = 0 }; updateTimerButton(); top.addView(timerButton, LinearLayout.LayoutParams(-2, dp(44)).apply { setMargins(dp(8),0,dp(8),0); width = LinearLayout.LayoutParams.WRAP_CONTENT }); timerButton.minWidth = dp(44)
-        top.addView(iconAction(R.drawable.ic_settings, "Settings") { if (recordingActive) toast("Stop recording to change settings") else showSettings() }, LinearLayout.LayoutParams(dp(44), dp(44))); root.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply { if (landscape) rightMargin = dp(150) })
+        top.addView(iconAction(R.drawable.ic_settings, "Settings") { if (recordingActive) toast("Stop recording to change settings") else if (stackBusy) toast("Wait for the stack capture to finish") else showSettings() }, LinearLayout.LayoutParams(dp(44), dp(44))); root.addView(top,FrameLayout.LayoutParams(-1,-2,Gravity.TOP).apply { if (landscape) rightMargin = dp(150) })
         val indicators = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8),dp(3),dp(8),dp(3)); background = pill(0xCC262A33.toInt(), 28f) }
         qualityIndicator = TextView(this).apply { text = "●"; textSize = 20f; setTextColor(0xFFB0B7BC.toInt()); gravity = Gravity.CENTER; contentDescription = "Photo quality: measuring" }
         levelIndicator = TextView(this).apply { text = "⊖"; textSize = 21f; setTextColor(0xFFB0B7BC.toInt()); gravity = Gravity.CENTER; contentDescription = "Camera level: unavailable" }
@@ -521,12 +521,12 @@ class MainActivity : ComponentActivity() {
             macroHint = if (minFocus > 0f) "Macro · hold about ${maxOf(2, (100f / minFocus).roundToInt())} cm away · tap to focus" else "Macro · this lens has fixed focus"
             val pv = Preview.Builder().setTargetRotation(preview.display.rotation).apply { if (macroAf) Camera2Interop.Extender(this).setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_MACRO) }.build().also { it.setSurfaceProvider(preview.surfaceProvider) }
             val documentMode = selectedMode == "Document"
-            rawCaptureEnabled = !documentMode && selectedMode !in setOf("Ultra", "Panorama", "Portrait stack") && saveRaw && ImageCapture.getImageCaptureCapabilities(p.getCameraInfo(selector)).supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            rawCaptureEnabled = !documentMode && selectedMode !in setOf("Ultra", "Panorama", "Portrait stack", "Portrait HDR") && saveRaw && ImageCapture.getImageCaptureCapabilities(p.getCameraInfo(selector)).supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
             if (saveRaw && !rawCaptureEnabled) toast("RAW is unavailable on this camera; using JPEG")
             // Zero shutter lag saves the frame from the moment of the tap (CameraX falls back to minimum latency
             // when the phone, flash or RAW cannot use it). It needs VideoCapture unbound, so video binds on record.
             // Documents: focus before the shot (maximize quality) and the camera's strongest edge sharpening.
-            fun makeShot(zsl: Boolean) = ImageCapture.Builder().setCaptureMode(if (documentMode || macroMode || selectedMode == "Portrait stack") ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else if (zsl && !rawCaptureEnabled) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(if (documentMode) 100 else 95).setTargetRotation(deviceRotation).setFlashMode(flash).apply { if (rawCaptureEnabled) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG); Camera2Interop.Extender(this).setSessionCaptureCallback(stillZoom).apply { if (documentMode || macroMode) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.EDGE_MODE, android.hardware.camera2.CaptureRequest.EDGE_MODE_HIGH_QUALITY); if (macroAf) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_MACRO) } }.build()
+            fun makeShot(zsl: Boolean) = ImageCapture.Builder().setCaptureMode(if (documentMode || macroMode || selectedMode in setOf("Portrait stack", "Portrait HDR")) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY else if (zsl && !rawCaptureEnabled) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setJpegQuality(if (documentMode) 100 else 95).setTargetRotation(deviceRotation).setFlashMode(flash).apply { if (rawCaptureEnabled) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG); Camera2Interop.Extender(this).setSessionCaptureCallback(stillZoom).apply { if (documentMode || macroMode) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.EDGE_MODE, android.hardware.camera2.CaptureRequest.EDGE_MODE_HIGH_QUALITY); if (macroAf) setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_MACRO) } }.build()
             var shot = makeShot(true)
             val analysis = ImageAnalysis.Builder().setTargetRotation(preview.display.rotation).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build().also { it.setAnalyzer(analysisExecutor) { frame -> analyze(frame) } }
             fun bindGroup(vararg useCases: UseCase): Camera {
@@ -549,7 +549,7 @@ class MainActivity : ComponentActivity() {
                 if (macroMode && z.zoomRatio < 1.5f && z.maxZoomRatio >= 2f) { requestZoom(c, 2f); macroZoomSet = true }
                 else if (!macroMode && macroZoomSet) { requestZoom(c, 1f); macroZoomSet = false }
             }; c.cameraInfo.zoomState.observe(this) { zoomSlider.setRange(it.minZoomRatio, it.maxZoomRatio); updateZoomChips(it.zoomRatio) } }
-            if (macroMode || selectedMode == "Panorama" || selectedMode == "Portrait stack") showIdleStatus()
+            if (macroMode || selectedMode == "Panorama" || selectedMode == "Portrait stack" || selectedMode == "Portrait HDR") showIdleStatus()
             drainPendingCapture()
         } catch(e: Exception) { capture = null; videoCapture = null; pendingCapture = false; status.text = "Camera unavailable: ${e.localizedMessage}" }
     }
@@ -599,7 +599,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) { recordingActive = false; recording = null; recordButton.isEnabled = true; recordButton.text = "●"; setShutterAlpha(1f); toast("Video unavailable: ${e.localizedMessage}"); if (videoNeedsRebind) bindCamera() }
     }
     private fun updateModeLabel() { if (::modeButton.isInitialized) modeButton.text = if (selectedMode == "Auto") { if (photoType == "Auto") "Auto ▾" else "Auto · $photoType ▾" } else "$photoType ▾" }
-    private fun showModePicker() { val modes = arrayOf("Auto", "Portrait stack", "Ultra", "Document", "Macro", "Panorama", "Portrait", "Nature", "Pet"); android.app.AlertDialog.Builder(this).setTitle("Photo mode").setSingleChoiceItems(modes, modes.indexOf(selectedMode)) { dialog, which -> val oldMode = selectedMode; selectedMode = modes[which]; photoType = if (selectedMode == "Auto") suggestedMode else selectedMode; getPreferences(MODE_PRIVATE).edit().putString("photoType", selectedMode).apply(); pendingCount = 0; applyPreset(); updateModeLabel(); dialog.dismiss(); if (oldMode != selectedMode) { updateDocumentUi(); if (oldMode == "Panorama") resetPanorama(); if ((oldMode in cameraModes || selectedMode in cameraModes) && !recordingActive) bindCamera(); if (oldMode == "Document" && DocScanner.sessionPages(this).isNotEmpty()) openDocumentReview(); showIdleStatus() } }.setNegativeButton("Cancel", null).show() }
+    private fun showModePicker() { if (stackBusy) { toast("Wait for the stack capture to finish"); return }; val modes = arrayOf("Auto", "Portrait HDR", "Portrait stack", "Ultra", "Document", "Macro", "Panorama", "Portrait", "Nature", "Pet"); android.app.AlertDialog.Builder(this).setTitle("Photo mode").setSingleChoiceItems(modes, modes.indexOf(selectedMode)) { dialog, which -> val oldMode = selectedMode; selectedMode = modes[which]; photoType = if (selectedMode == "Auto") suggestedMode else selectedMode; getPreferences(MODE_PRIVATE).edit().putString("photoType", selectedMode).apply(); pendingCount = 0; applyPreset(); updateModeLabel(); dialog.dismiss(); if (oldMode != selectedMode) { updateDocumentUi(); if (oldMode == "Panorama") resetPanorama(); if ((oldMode in cameraModes || selectedMode in cameraModes) && !recordingActive) bindCamera(); if (oldMode == "Document" && DocScanner.sessionPages(this).isNotEmpty()) openDocumentReview(); showIdleStatus() } }.setNegativeButton("Cancel", null).show() }
     private fun sceneFromLabels(labels: List<String>): String { val names = labels.map { it.lowercase(Locale.US) }.toSet(); fun has(vararg words: String): Boolean { return words.any { it in names } }
         return when { has("dog", "cat", "pet", "puppy", "kitten", "animal", "mammal") -> "Pet"; has("document", "text", "paper", "book", "handwriting") -> "Document"; has("tree", "plant", "flower", "landscape", "nature", "sky", "mountain", "forest", "water", "outdoor") -> "Nature"; else -> "Auto" } }
     private fun acceptScene(candidate: String) { if (candidate == pendingMode) pendingCount++ else { pendingMode = candidate; pendingCount = 1 }; if (pendingCount >= 2 && candidate != suggestedMode) { suggestedMode = candidate; if (selectedMode == "Auto" && !isCapturing) { photoType = candidate; applyPreset(); updateModeLabel() } } }
@@ -649,7 +649,7 @@ class MainActivity : ComponentActivity() {
         val input = InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees)
         try {
             detector.process(input).addOnSuccessListener { faces ->
-                if (faces.isNotEmpty()) { if (selectedMode == "Auto") acceptScene("Portrait"); if (!recordingActive && selectedMode !in setOf("Macro", "Panorama", "Document", "Ultra", "Portrait stack") && SystemClock.elapsedRealtime() > statusHold) status.text = "Face detected · Tap to focus"; image.close() }
+                if (faces.isNotEmpty()) { if (selectedMode == "Auto") acceptScene("Portrait"); if (!recordingActive && selectedMode !in setOf("Macro", "Panorama", "Document", "Ultra", "Portrait stack", "Portrait HDR") && SystemClock.elapsedRealtime() > statusHold) status.text = "Face detected · Tap to focus"; image.close() }
                 else { labeler.process(input).addOnSuccessListener { labels -> if (selectedMode == "Auto") acceptScene(sceneFromLabels(labels.map { it.text })); if (!recordingActive) showIdleStatus() }.addOnFailureListener { if (!recordingActive) showIdleStatus() }.addOnCompleteListener { image.close() } }
             }.addOnFailureListener { image.close() }
         } catch (_: Exception) { image.close() }
@@ -690,6 +690,7 @@ class MainActivity : ComponentActivity() {
         if (selectedMode == "Panorama") { takePanoramaShot(shot); return }
         if (selectedMode == "Ultra") { takeUltraBurst(shot); return }
         if (selectedMode == "Portrait stack") { takePortraitStack(shot); return }
+        if (selectedMode == "Portrait HDR") { takePortraitStack(shot, hdr = true); return }
         val sequence = beginPhoto()
         val raw = rawCaptureEnabled
         val useHeic = photoFormat == "HEIC"
@@ -984,7 +985,7 @@ class MainActivity : ComponentActivity() {
         zoomSlider.lensFactor = currentIntrinsic; zoomSlider.setValue(ratio)
     }
     private fun showIdleStatus() { if (SystemClock.elapsedRealtime() > statusHold) status.text = idleStatus() }
-    private fun idleStatus(): String = when (selectedMode) { "Ultra" -> if (ultraBusy) status.text.toString() else "Ultra · hold still: 6 shots become one cleaner photo"; "Portrait stack" -> if (stackBusy) status.text.toString() else "Portrait stack · use good light · tap face to focus"; "Macro" -> macroHint; "Panorama" -> panoHint(); else -> "Tap to focus" }
+    private fun idleStatus(): String = when (selectedMode) { "Ultra" -> if (ultraBusy) status.text.toString() else "Ultra · hold still: 6 shots become one cleaner photo"; "Portrait stack", "Portrait HDR" -> if (stackBusy) status.text.toString() else "$selectedMode · good light · tap face to focus"; "Macro" -> macroHint; "Panorama" -> panoHint(); else -> "Tap to focus" }
 
     // ---------------- Ultra (burst merge) ----------------
     private fun takeUltraBurst(shot: ImageCapture) {
@@ -1040,7 +1041,70 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------------- Portrait stack (one tap, several shots, one better portrait) ----------------
-    private fun takePortraitStack(shot: ImageCapture) {
+    private fun takePortraitHdr(shot: ImageCapture) {
+        if (stackBusy) { toast("Wait for the current stack capture"); return }
+        val activeCamera = camera ?: return
+        val sequence = beginPhoto(); stackBusy = true
+        val directory = java.io.File(filesDir, "photo-stacks/" + java.util.UUID.randomUUID())
+        if (!directory.mkdirs()) { stackBusy = false; finishTrackedPhoto(sequence, null); toast("Could not create stack storage"); return }
+        // Three normal portraits, then darker and brighter frames for the background.
+        val files = List(5) { java.io.File(directory, "shot-$it.jpg") }
+        val success = BooleanArray(files.size)
+        val state = activeCamera.cameraInfo.exposureState
+        val originalIndex = state.exposureCompensationIndex
+        val step = state.exposureCompensationStep.toDouble()
+        val supported = state.isExposureCompensationSupported && step > 0
+        val delta = if (supported) maxOf(1, (1.0 / step).roundToInt()) else 0
+        val range = state.exposureCompensationRange
+        val targets = listOf(originalIndex, originalIndex, originalIndex,
+            (originalIndex - delta).coerceIn(range.lower, range.upper), (originalIndex + delta).coerceIn(range.lower, range.upper))
+        val canBracket = supported && (targets[3] != originalIndex || targets[4] != originalIndex)
+        val metadata = ImageCapture.Metadata().apply { location = currentLocation() }
+        lookLocation()?.let { updateLookLocation(it) }
+        val look = currentLook(); val strength = if (aiEnabled) beautyStrength else 0; val useHeic = photoFormat == "HEIC"
+        val requestedZoom = activeCamera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+        val zoomProbe = stillZoom.arm()
+        shot.flashMode = ImageCapture.FLASH_MODE_OFF; exposure.isEnabled = false; photosInFlight++
+        vibrateShutter(); shutterFeedback()
+        val executor = ContextCompat.getMainExecutor(this)
+        fun finished() {
+            fun afterRestore() {
+                photosInFlight = maxOf(0, photosInFlight - 1); stackBusy = false; shot.flashMode = flash
+                exposure.isEnabled = activeCamera.cameraInfo.exposureState.isExposureCompensationSupported
+                if (isDestroyed) return
+                val neutral = files.take(3).filterIndexed { i, _ -> success[i] }
+                val usable = if (neutral.isNotEmpty()) neutral else files.filterIndexed { i, _ -> success[i] }
+                val brackets = if (canBracket && neutral.isNotEmpty()) listOfNotNull(files[3].takeIf { success[3] }, files[4].takeIf { success[4] }) else emptyList()
+                finishPortraitStack(usable, files, look, strength, useHeic, requestedZoom, zoomProbe, sequence, brackets)
+            }
+            if (supported) {
+                val restore = activeCamera.cameraControl.setExposureCompensationIndex(originalIndex)
+                restore.addListener({ try { restore.get() } catch (_: Exception) { if (!isDestroyed) toast("Could not restore exposure") }; afterRestore() }, executor)
+            } else afterRestore()
+        }
+        lateinit var next: (Int) -> Unit
+        next = { i ->
+            if (i >= files.size) finished()
+            else if (i >= 3 && (!canBracket || targets[i] == originalIndex)) next(i + 1)
+            else {
+                status.text = "Portrait HDR · hold still · ${i + 1}/${if (canBracket) 5 else 3}"
+                fun captureFrame() {
+                    shot.takePicture(ImageCapture.OutputFileOptions.Builder(files[i]).setMetadata(metadata).build(), executor, object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(result: ImageCapture.OutputFileResults) { success[i] = true; if (success.count { it } == 1) showCapturedFrame(sequence, ImageDecoder.createSource(files[i])); next(i + 1) }
+                        override fun onError(e: ImageCaptureException) { next(i + 1) }
+                    })
+                }
+                if (i < 3 || !supported) captureFrame()
+                else {
+                    val change = activeCamera.cameraControl.setExposureCompensationIndex(targets[i])
+                    change.addListener({ try { if (change.get() == targets[i]) captureFrame() else next(i + 1) } catch (_: Exception) { next(i + 1) } }, executor)
+                }
+            }
+        }
+        next(0)
+    }
+    private fun takePortraitStack(shot: ImageCapture, hdr: Boolean = false) {
+        if (hdr) { takePortraitHdr(shot); return }
         if (stackBusy) { toast("Still finishing the last portrait"); return }
         val sequence = beginPhoto()
         stackBusy = true
@@ -1074,7 +1138,7 @@ class MainActivity : ComponentActivity() {
         })
         shutterFeedback()
     }
-    private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long) {
+    private fun finishPortraitStack(shots: List<java.io.File>, all: List<java.io.File>, look: PhotoLook, strength: Int, useHeic: Boolean, requestedZoom: Float, zoomProbe: StillZoomProbe.Pending, sequence: Long, hdrCandidates: List<java.io.File>? = null) {
         if (shots.isEmpty()) { all.forEach { it.delete() }; stackBusy = false; finishTrackedPhoto(sequence, null); toast("Portrait could not be taken"); showIdleStatus(); return }
         status.text = "Combining ${shots.size} shots…"
         stacksProcessing++; stackProgress.visibility = View.VISIBLE
@@ -1082,13 +1146,22 @@ class MainActivity : ComponentActivity() {
             var uri: android.net.Uri? = null; var message = "Portrait could not be saved"
             val merged = java.io.File(all[0].parentFile, "merged.jpg")
             try {
-                val r = PortraitStacker.stack(shots)
-                java.io.File(all[0].parentFile, "best.txt").writeText(r.best.name)
-                var file = r.best
-                message = "Portrait: best of ${shots.size} shots"
-                r.bitmap?.let { b ->
+                val best: java.io.File
+                val combined: Bitmap?
+                if (hdrCandidates != null) {
+                    best = try { PortraitStacker.best(shots) } catch (_: Exception) { shots.first() } catch (_: OutOfMemoryError) { shots.first() }
+                    val hdr = PortraitHdr.combine(best, hdrCandidates)
+                    combined = hdr.bitmap; message = hdr.message
+                } else {
+                    val r = PortraitStacker.stack(shots); best = r.best; combined = r.bitmap
+                    message = if (combined == null) "Portrait: best of ${shots.size} shots" else "Portrait: ${r.used} shots combined"
+                }
+                java.io.File(all[0].parentFile, "best.txt").writeText(best.name)
+                var file = best
+                combined?.let { b ->
                     val encoded = merged.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 95, it) }; b.recycle()
-                    if (encoded) { UltraMerge.copyExif(r.best, merged, "Smart Cam Portrait stack"); file = merged; message = "Portrait: ${r.used} shots combined" }
+                    if (encoded) { UltraMerge.copyExif(best, merged, if (hdrCandidates != null) "Smart Cam Portrait HDR" else "Smart Cam Portrait stack"); if (hdrCandidates != null) ExifInterface(merged.absolutePath).apply { setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString()); saveAttributes() }; file = merged }
+                    else message = "Could not encode the combination; saved the portrait"
                 }
                 val saved = insertPhoto(file, "SmartCam_portrait_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(System.currentTimeMillis()) + ".jpg")
                 uri = saved

@@ -17,6 +17,7 @@ import kotlin.math.roundToInt
 
 /** Portrait stack on the phone: rates the shots (open eyes, sharp face), then merges them with [PortraitStack]. */
 object PortraitStacker {
+    fun best(shots: List<File>): File = shots[PortraitStack.pickBest(rate(shots))]
     /** [bitmap] is null when nothing could be merged; [best] is the best single shot, to save instead. */
     class Result(val bitmap: Bitmap?, val best: File, val used: Int)
 
