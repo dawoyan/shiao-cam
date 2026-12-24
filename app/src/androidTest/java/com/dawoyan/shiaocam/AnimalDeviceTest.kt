@@ -20,7 +20,7 @@ class AnimalDeviceTest {
         val cat = photo("cat.png"); val found = AnimalFinder.find(cat)
         assertEquals(1, found.size); assertEquals("Cat", found[0].name)
         assertNotNull("face", found[0].head); assertTrue("nose inside ${found[0].head}", found[0].head!!.contains(265, 240)); assertEquals(2, found[0].eyes.size)
-        assertTrue(AnimalFinder.isAnimal(cat, Rect(100, 50, 380, 280)))
+        assertTrue("labels ${AnimalFinder.labels(cat, Rect(0, 0, cat.width, cat.height)).map { it.text + it.confidence }}", AnimalFinder.isAnimal(cat, Rect(100, 50, 380, 280)))
     }
     @Test fun catInALargerPictureIsFound() {
         val cat = photo("cat.png"); val big = Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888); big.eraseColor(0xFF7D9C82.toInt())

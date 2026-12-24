@@ -29,7 +29,7 @@ object AnimalFinder {
         "himalayan", "shikoku", "shetland sheepdog", "kitten", "puppy", "rabbit", "hamster", "sheep", "goat", "cow", "pet", "animal", "mammal")
     private val breeds = mapOf("himalayan" to "cat", "kitten" to "cat", "shikoku" to "dog", "shetland sheepdog" to "dog", "puppy" to "dog", "herd" to "animal", "mammal" to "animal")
     private val sure = setOf("cat", "dog", "bird", "horse", "duck", "penguin", "bear", "cattle", "bull", "himalayan", "shikoku", "shetland sheepdog")
-    private val human = setOf("skin", "smile", "hair", "beard", "moustache", "eyelash", "selfie", "bangs", "lipstick", "mouth", "ear", "bride", "model", "baby", "person")
+    private val human = setOf("skin", "smile", "hair", "beard", "moustache", "eyelash", "selfie", "bangs", "lipstick", "bride", "model", "baby", "person")
     private val objects by lazy { ObjectDetection.getClient(ObjectDetectorOptions.Builder().setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE).enableMultipleObjects().build()) }
     private val labeler by lazy { ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(0.6f).build()) }
 
@@ -42,8 +42,11 @@ object AnimalFinder {
 
     /** Is this "human" face really an animal's? ML Kit's face detector sometimes takes a cat or dog for a person. */
     fun isAnimal(picture: Bitmap, face: Rect): Boolean = try { showsAnimal(labels(picture, padded(face, .4f, picture))) } catch (_: Exception) { false }
-    /** Labels of a face alone are shaky, so only a confident, specific animal counts and any sign of a person wins. */
-    internal fun showsAnimal(found: List<ImageLabel>): Boolean = found.any { it.confidence >= .75f && it.text.lowercase(Locale.US) in sure } && found.none { it.text.lowercase(Locale.US) in human }
+    /** Labels of a face alone are shaky, so a specific animal must be surer than every sign of a person. */
+    internal fun showsAnimal(found: List<ImageLabel>): Boolean {
+        fun best(names: Set<String>) = found.filter { it.text.lowercase(Locale.US) in names }.maxOfOrNull { it.confidence } ?: 0f
+        return best(sure) > max(.6f, best(human))
+    }
     internal fun labels(picture: Bitmap, area: Rect): List<ImageLabel> {
         val crop = Bitmap.createBitmap(picture, area.left, area.top, area.width(), area.height())
         try { return Tasks.await(labeler.process(InputImage.fromBitmap(crop, 0))) } finally { if (crop !== picture) crop.recycle() }

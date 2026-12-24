@@ -18,13 +18,13 @@ def tap(pattern):
     fail('not on screen: ' + pattern)
 def photos(): return [f for f in sh('ls', '/sdcard/Pictures/Smart\\ Cam/').split() if f.endswith('.jpg') and not f.startswith('.')]
 def fail(why):
-    shot('failed'); print(subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout[-9000:]); print(subprocess.run(['adb', 'logcat', '-d', '-s', LOGS], capture_output=True, text=True).stdout[-4000:], flush=True); sys.exit('SMOKE FAILED: ' + why)
+    shot('failed'); print('SCREEN', [t for t in re.findall(r'(?:text|content-desc)="([^"]+)"', ui())]); print(subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout[-9000:]); print(subprocess.run(['adb', 'logcat', '-d', '-s', LOGS], capture_output=True, text=True).stdout[-4000:], flush=True); sys.exit('SMOKE FAILED: ' + why)
 def alive():
     if not sh('pidof', P).strip(): fail('app is not running')
     crash = subprocess.run(['adb', 'logcat', '-d', '-b', 'crash'], capture_output=True, text=True).stdout
     if P in crash: print(crash[-6000:]); fail('app crashed')
 def take(name, prefix, wait):
-    before = set(photos()); sh('input', 'keyevent', 'KEYCODE_VOLUME_DOWN')
+    before = set(photos()); sh('input', 'keyevent', 'KEYCODE_VOLUME_UP')
     for _ in range(wait):
         time.sleep(1); new = [f for f in set(photos()) - before if f.startswith(prefix)]
         if new: print('saved', name, new); time.sleep(4); alive(); shot(name); return
