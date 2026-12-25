@@ -36,7 +36,7 @@ sh('settings', 'put', 'global', 'hide_error_dialogs', '1'); sh('am', 'broadcast'
 subprocess.run(['adb', 'logcat', '-c']); sh('am', 'start', '-W', '-n', P + '/.MainActivity'); time.sleep(12); alive(); shot('start')
 take('normal photo', 'SmartCam_', 40)
 tap('Choose photo mode'); shot('modes'); tap('Portrait stack'); time.sleep(5); shot('portrait-stack')
-take('portrait stack', 'SmartCam_portrait_', 120)
+for n in (1, 2, 3): take(f'portrait stack {n}', 'SmartCam_portrait_', 120)
 tap('Choose photo mode'); tap('Ultra'); time.sleep(5)
 take('ultra', 'SmartCam_ultra_', 120)
 log = subprocess.run(['adb', 'logcat', '-d', '-s', LOGS], capture_output=True, text=True).stdout; print(log[-4000:])

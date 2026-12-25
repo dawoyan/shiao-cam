@@ -1432,7 +1432,7 @@ class MainActivity : ComponentActivity() {
                         displayExecutor.execute {
                             var donor: Bitmap? = null
                             val aligned = try { donor = DocScanner.decodeUpright(shots[position], 4_000_000L); donor?.let { StackBrush.align(original, it) } } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } finally { donor?.recycle() }
-                            main.post { if (photoViewer === editor && generation == request) { brush.setDonor(aligned); compare.isEnabled = aligned != null; heading.text = if (aligned == null) "Could not align this shot" else "Paint on photo to copy from source" } else aligned?.recycle() }
+                            main.post { if (photoViewer === editor && generation == request) { brush.setDonor(aligned); compare.isEnabled = aligned != null; heading.text = if (aligned == null) "This shot does not line up · choose another" else "Paint on photo to copy from source" } else aligned?.recycle() }
                         }
                 }
                 previousSource.setOnClickListener { if (sourceIndex > 0) { sourceIndex--; loadSource() } }

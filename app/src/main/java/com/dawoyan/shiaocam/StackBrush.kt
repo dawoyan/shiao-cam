@@ -41,7 +41,8 @@ class StackBrush(context: Context, val result: Bitmap) : View(context) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { lastX = x; lastY = y; parent.requestDisallowInterceptTouchEvent(true) }
         if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
             paint.shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            paint.strokeWidth = brushSize / scale
+            // A soft edge, so that small differences in light do not show as an outline.
+            val stroke = brushSize / scale; paint.strokeWidth = stroke; paint.maskFilter = android.graphics.BlurMaskFilter(maxOf(.5f, stroke * .1f), android.graphics.BlurMaskFilter.Blur.NORMAL)
             Canvas(result).drawLine(lastX, lastY, x + .01f, y + .01f, paint)
             lastX = x; lastY = y; invalidate()
         }
@@ -49,31 +50,21 @@ class StackBrush(context: Context, val result: Bitmap) : View(context) {
     }
 
     companion object {
-        /** Align the background as a whole, so the warp does not follow a moving object. */
-        fun align(base: Bitmap, other: Bitmap): Bitmap {
+        /** [other] redrawn in the position of [base], transparent where it shows nothing; null when the two do not line up. */
+        fun align(base: Bitmap, other: Bitmap): Bitmap? {
             require(base.width == other.width && base.height == other.height) { "Frames have different sizes" }
             val w = base.width; val h = base.height
-            val factor = min(1f, 480f / maxOf(w, h))
-            val sw = maxOf(16, (w * factor).roundToInt()); val sh = maxOf(16, (h * factor).roundToInt())
+            val factor = min(1f, FrameAlign.SIDE.toFloat() / maxOf(w, h))
+            val sw = maxOf(1, (w * factor).roundToInt()); val sh = maxOf(1, (h * factor).roundToInt())
             fun luma(bitmap: Bitmap): PortraitStack.Luma {
                 val small = Bitmap.createScaledBitmap(bitmap, sw, sh, true)
                 val pixels = IntArray(sw * sh); small.getPixels(pixels, 0, sw, 0, 0, sw, sh)
                 if (small !== bitmap) small.recycle()
                 return PortraitStack.Luma(ByteArray(pixels.size) { i -> val c = pixels[i]; (((c shr 16 and 255) * 299 + (c shr 8 and 255) * 587 + (c and 255) * 114) / 1000).toByte() }, sw, sh)
             }
-            val field = PortraitStack.align(luma(base), luma(other))
-            val dx = field.dx.sortedArray()[field.dx.size / 2] * w / sw
-            val dy = field.dy.sortedArray()[field.dy.size / 2] * h / sh
+            val map = FrameAlign.align(luma(base), luma(other)) ?: return null
             val src = IntArray(w * h); other.getPixels(src, 0, w, 0, 0, w, h)
-            val dst = IntArray(w * h)
-            for (y in 0 until h) {
-                for (x in 0 until w) {
-                    val sx = (x + dx).roundToInt().coerceIn(0, w - 1)
-                    val sy = (y + dy).roundToInt().coerceIn(0, h - 1)
-                    dst[y * w + x] = src[sy * w + sx]
-                }
-            }
-            return Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
+            return Bitmap.createBitmap(map.warp(src, w, h), w, h, Bitmap.Config.ARGB_8888)
         }
     }
 }

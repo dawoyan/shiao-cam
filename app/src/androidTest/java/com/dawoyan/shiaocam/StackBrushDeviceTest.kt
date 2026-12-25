@@ -28,6 +28,30 @@ class StackBrushDeviceTest {
             assertTrue("unpainted pixel should remain original", base.getPixel(5, 5) == android.graphics.Color.RED)
         }
     }
+    /** A tall photo with a blank wall and things at the bottom, painted all over in the letterboxed editor with a shot from a moved phone. */
+    @Test fun paintingAMovedShotDoesNotSpoilThePhoto() {
+        val w = 600; val h = 1200; val random = java.util.Random(8)
+        val things = List(45) { floatArrayOf(random.nextFloat() * 800 - 100, 850 + random.nextFloat() * 500, 25 + random.nextFloat() * 90, 25 + random.nextFloat() * 90, random.nextInt(0x1000000).toFloat()) }
+        fun photo(dx: Float, dy: Float): Bitmap {
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val c = android.graphics.Canvas(b); c.drawColor(0xFFC6B9A9.toInt()); c.translate(-dx, -dy)
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            for (t in things) { p.color = t[4].toInt() or (0xFF shl 24); c.drawRoundRect(t[0], t[1], t[0] + t[2], t[1] + t[3], 14f, 14f, p) }
+            p.color = 0xFF556677.toInt(); p.textSize = 40f; c.drawText("LAMP 42", 260f, 820f, p)
+            return b
+        }
+        val clean = photo(0f, 0f); val result = clean.copy(Bitmap.Config.ARGB_8888, true)
+        val source = StackBrush.align(clean, photo(110f, 50f)); assertTrue("shots line up", source != null)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val brush = StackBrush(instrumentation.targetContext, result); android.widget.FrameLayout(instrumentation.targetContext).addView(brush)
+            brush.layout(0, 0, 700, 1000); brush.draw(android.graphics.Canvas(Bitmap.createBitmap(700, 1000, Bitmap.Config.ARGB_8888)))
+            brush.setDonor(source); brush.brushSize = 60f
+            for (y in 0..1000 step 40) for ((action, x) in listOf(MotionEvent.ACTION_DOWN to 60f, MotionEvent.ACTION_MOVE to 350f, MotionEvent.ACTION_MOVE to 640f)) { val e = MotionEvent.obtain(0, 0, action, x, y.toFloat(), 0); brush.onTouchEvent(e); e.recycle() }
+        }
+        var bad = 0; var n = 0
+        for (y in 0 until h step 3) for (x in 0 until w step 3) { val a = clean.getPixel(x, y); val b = result.getPixel(x, y); n++; if (abs((a shr 8 and 255) - (b shr 8 and 255)) > 45) bad++ }
+        assertTrue("spoiled ${100f * bad / n}% of the photo", bad < n * .03)
+    }
     @Test fun alignsShiftedDonorToBase() {
         val w = 256; val h = 192
         val random = java.util.Random(42)
@@ -35,7 +59,7 @@ class StackBrushDeviceTest {
         val shifted = IntArray(w * h) { i -> val x = i % w; val y = i / w; colors[(y - 3).coerceIn(0, h - 1) * w + (x - 5).coerceIn(0, w - 1)] }
         val base = Bitmap.createBitmap(colors, w, h, Bitmap.Config.ARGB_8888)
         val donor = Bitmap.createBitmap(shifted, w, h, Bitmap.Config.ARGB_8888)
-        val aligned = StackBrush.align(base, donor)
+        val aligned = StackBrush.align(base, donor)!!
         val out = IntArray(w * h); aligned.getPixels(out, 0, w, 0, 0, w, h)
         var before = 0L; var after = 0L
         for (y in 24 until h - 24) for (x in 24 until w - 24) { val i = y * w + x; val v = colors[i] and 255; before += abs(v - (shifted[i] and 255)); after += abs(v - (out[i] and 255)) }
@@ -50,7 +74,7 @@ class StackBrushDeviceTest {
         for (y in 65 until 110) for (x in 150 until 195) donorPixels[y * w + x] = android.graphics.Color.RED
         val base = Bitmap.createBitmap(basePixels, w, h, Bitmap.Config.ARGB_8888)
         val donor = Bitmap.createBitmap(donorPixels, w, h, Bitmap.Config.ARGB_8888)
-        val aligned = StackBrush.align(base, donor)
+        val aligned = StackBrush.align(base, donor)!!
         var recovered = 0
         for (y in 70 until 105) for (x in 75 until 110) if (aligned.getPixel(x, y) != android.graphics.Color.RED) recovered++
         assertTrue("The donor should expose the old object location", recovered > 1100)

@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.dawoyan.shiaocam'
  compileSdk 36
- defaultConfig { applicationId 'com.dawoyan.shiaocam'; minSdk 29; targetSdk 35; versionCode 58; versionName '0.25.1'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+ defaultConfig { applicationId 'com.dawoyan.shiaocam'; minSdk 29; targetSdk 35; versionCode 59; versionName '0.25.2'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
   // Phones since about 2017 are arm64. Others: -PsmartCamAbis=armeabi-v7a (old phones) or x86_64 (emulator on a PC).
   ndk { abiFilters(*(project.findProperty('smartCamAbis') ?: 'arm64-v8a').toString().split(',')) }
  }
